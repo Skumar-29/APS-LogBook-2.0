@@ -19,7 +19,7 @@
     if (!cfg.clientId) { WD.toast('Paste your Google Client ID first.'); return; }
     if (!navigator.onLine) { WD.toast('No internet. Sign in when you are online.'); return; }
     var st = Math.random().toString(36).slice(2) + Date.now().toString(36);
-    try { localStorage.setItem(OK, JSON.stringify({ state: st, silent: !!silent, auto: !!auto, back: location.hash || '#more' })); } catch (e) {}
+    try { localStorage.setItem(OK, JSON.stringify({ state: st, silent: !!silent, auto: !!auto, back: location.hash || '#now' })); } catch (e) {}
     var q = new URLSearchParams({ client_id: cfg.clientId, redirect_uri: redirectUri(), response_type: 'token', scope: SCOPE, state: st, include_granted_scopes: 'true' });
     if (silent) q.set('prompt', 'none');
     location.assign(AUTH + '?' + q.toString());
@@ -28,7 +28,7 @@
     var h = location.hash.slice(1); if (!/(^|&)state=/.test(h) || !/(^|&)(access_token|error)=/.test(h)) return;
     var p = new URLSearchParams(h), saved = null; try { saved = JSON.parse(localStorage.getItem(OK) || 'null'); } catch (e) {}
     try { localStorage.removeItem(OK); } catch (e) {}
-    history.replaceState(null, '', location.pathname + location.search + ((saved && saved.back) || '#more'));
+    history.replaceState(null, '', location.pathname + location.search + ((saved && saved.back) || '#now'));
     if (!saved || p.get('state') !== saved.state) { note = 'Google sign-in could not be checked. Try again.'; }
     else if (p.get('access_token')) { cfg.token = p.get('access_token'); cfg.exp = Date.now() + ((+p.get('expires_in') || 3600) - 90) * 1000; cfg.connected = true; keep(); }
     else if (saved.silent && saved.auto) { /* quiet try at app start did not work: leave it, the chip offers sign-in */ }

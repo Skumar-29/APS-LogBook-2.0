@@ -4,7 +4,7 @@
   var ZONES = { ACT: 'Australia/Sydney', NSW: 'Australia/Sydney', VIC: 'Australia/Melbourne', QLD: 'Australia/Brisbane', SA: 'Australia/Adelaide', TAS: 'Australia/Hobart', NT: 'Australia/Darwin', WA: 'Australia/Perth' };
   var DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   var BLANK = new Array(D + 1).join('r');
-  var KEY = 'workdiary.v1', VERSION = '2.10.0';
+  var KEY = 'workdiary.v1', VERSION = '2.13.0';
   var HOSTED = !!(window.claude && window.claude.use); // true inside Claude, false on your own site
 
   /* ---------- state ---------- */
@@ -55,6 +55,7 @@
   var col = null, dirtyMonths = {}, dirtySettings = false, saveTimer = null, syncState = 'device', flushing = false;
   function dirty(n) { dirtyMonths['m-' + keyOf(n).slice(0, 7)] = 1; }
   function save() {
+    plateMemo = null;
     try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {}
     if (window.WDDrive) window.WDDrive.changed();
     clearTimeout(saveTimer); saveTimer = setTimeout(flush, 1200);
@@ -165,7 +166,7 @@
     return p.office && window.WDOffice ? window.WDOffice.importData(p.office, p.files || {}) : Promise.resolve();
   }
   window.WD = {
-    loadBackup: loadBackup, get S() { return S; }, esc: esc, main: main, toast: function (m, t) { toast(m, t); }, nowBase: nowBase, keyOf: keyOf, dayNum: dayNum, clock: clock, ZONES: ZONES, optOf: optOf, render: function () { if (!document.querySelector('.modal')) render(); }, fmtDay: fmtDay, absT: function (abs, ref) { return absT(abs, ref); }, addPlan: function (n, start, tpl) { snapshot(); for (var i = 0; i < tpl.length; i++) if (tpl[i]) setAbsRange(n, start + i, start + i + 1, 'w'); save(); }, touch: function () { touchSettings(); save(); },
+    loadBackup: loadBackup, get S() { return S; }, esc: esc, main: main, toast: function (m, t) { toast(m, t); }, nowBase: nowBase, keyOf: keyOf, dayNum: dayNum, clock: clock, ZONES: ZONES, optOf: optOf, render: function () { if (!document.querySelector('.modal')) render(); }, fmtDay: fmtDay, plateAt: plateAt, startPlate: startPlate, truckChanges: truckChanges, absT: function (abs, ref) { return absT(abs, ref); }, addPlan: function (n, start, tpl) { snapshot(); for (var i = 0; i < tpl.length; i++) if (tpl[i]) setAbsRange(n, start + i, start + i + 1, 'w'); save(); }, touch: function () { touchSettings(); save(); },
     // For the planner: records for the hours option in force today, history plus any planned days ahead
     planCtx: function () {
       var nw = nowBase(), A = analyseAll(nw.n), opt = optOf(nw.n), s = nw.n; while (s - 1 >= A.d0 && optOf(s - 1) === opt) s--;
@@ -231,10 +232,11 @@
   function absD(abs) { return fmtDay(AN.d0 + Math.floor(abs / D)) + ' ' + clock(abs); }
   function dur(sl) { var h = Math.floor(sl / 4), m = (sl % 4) * 15; return h ? h + 'h' + (m ? ' ' + m + 'm' : '') : m + ' minutes'; }
   // Where a breach comes from: the period, the entries that were counted, and the entry to check first
-  function whereHTML(f) {
-    if (!f.W || !FM.explain || f.rule === 'reset') return '';
-    var x; try { x = FM.explain(f.W, f.opt, cfgOf(f.opt), f); } catch (e) { return ''; }
-    if (!x || !x.kind) return '';
+  function whereHTML(f, parts) {
+    var none = parts ? { clue: [], body: '' } : '';
+    if (!f.W || !FM.explain || f.rule === 'reset') return none;
+    var x; try { x = FM.explain(f.W, f.opt, cfgOf(f.opt), f); } catch (e) { return none; }
+    if (!x || !x.kind) return none;
     var clue = [], L = [], go = [], head = '', last = '', nOf = function (abs) { return AN.d0 + Math.floor(abs / D); }, addGo = function (abs) { var n = nOf(abs); if (go.indexOf(n) < 0) go.push(n); };
     var li = function (ok, t) { return '<li class="' + (ok ? 'ok' : 'no') + '"><i>' + (ok ? '✓' : '✗') + '</i><span>' + esc(t) + '</span></li>'; };
     var range = function (a, b) { return absD(a) + ' to ' + (nOf(a) === nOf(b) ? clock(b) : absD(b)); };
@@ -265,9 +267,15 @@
       addGo(f.at);
     }
     if (f.slots && f.slots.length) addGo(f.at);
-    return clue.map(function (t) { return '<p class="clue">' + esc(t) + '</p>'; }).join('')
-      + '<details class="where"><summary>Show me where</summary><p><b>Period checked:</b> ' + esc(absD(x.from) + ' to ' + absD(x.to)) + '</p><p>' + esc(head) + '</p><ul class="wl">' + L.join('') + '</ul>' + (last ? '<p>' + esc(last) + '</p>' : '')
-      + '<div class="tools">' + go.slice(0, 5).map(function (n) { return '<button type="button" class="btn sm" data-go="' + n + '">Open ' + fmtDay(n) + '</button>'; }).join('') + '</div><p class="hint">Only change an entry if it was recorded wrong. If the work was real, the record must stay as it is.</p></details>';
+    var body = '<p><b>Period checked:</b> ' + esc(absD(x.from) + ' to ' + absD(x.to)) + '</p><p>' + esc(head) + '</p><ul class="wl">' + L.join('') + '</ul>' + (last ? '<p>' + esc(last) + '</p>' : '')
+      + '<div class="tools">' + go.slice(0, 5).map(function (n) { return '<button type="button" class="btn sm" data-go="' + n + '">Open ' + fmtDay(n) + '</button>'; }).join('') + '</div><p class="hint">Only change an entry if it was recorded wrong. If the work was real, the record must stay as it is.</p>';
+    if (parts) return { clue: clue, body: body };
+    return clue.map(function (t) { return '<p class="clue">' + esc(t) + '</p>'; }).join('') + '<details class="where"><summary>Show me where</summary>' + body + '</details>';
+  }
+  // Phones: breaches of the day right under the blocks, one short line each. Tap a line for the details.
+  function stripHTML(list) {
+    if (!list.length) return '';
+    return '<div class="bstrip" id="bstrip" role="alert">' + list.map(function (f) { var w = whereHTML(f, true); return '<details class="bsi"><summary><b>' + esc(f.label) + '</b><span>' + esc(f.msg.split('. ')[0].replace(/\.$/, '') + '.') + (w.clue.length ? ' ' + esc(w.clue[w.clue.length - 1]) : '') + '</span><i aria-hidden="true">›</i></summary><div class="where">' + (w.clue.length > 1 ? w.clue.slice(0, -1).map(function (t) { return '<p class="clue">' + esc(t) + '</p>'; }).join('') : '') + (w.body || '<p>' + esc(f.msg) + '</p>') + '</div></details>'; }).join('') + '</div>';
   }
   function issueHTML(f) {
     return '<div class="issue' + (f.warn ? ' warn' : '') + '"><b>' + esc(f.label) + '</b>' + esc(f.msg) + '<small>' + (f.to > f.from ? 'Period ' + absD(f.from) + ' to ' + absD(f.to) + ' · ' : '') + (f.kind === 'work' ? 'over from ' : 'by ') + absD(f.at) + '</small>' + whereHTML(f) + '</div>';
@@ -297,12 +305,12 @@
       for (var q = 0; q < 4; q++) { i = h * 4 + q; cells += '<button type="button" class="b" data-i="' + i + '" tabindex="' + (i === 0 ? 0 : -1) + '" aria-label="' + clock(i) + '"></button>'; }
       cells += '</div></div>';
     }
-    var html = '<div class="wrap"><div class="daybar" id="daybar"><div class="day"><span class="dname">' + fmtDay(n) + '<span class="yr"> ' + new Date(n * 864e5).getUTCFullYear() + '</span></span>' + (n > nw.n ? ' <span class="chip">Plan</span>' : isToday ? ' <span class="chip ok">Today</span>' : '') + (bad ? ' <span class="chip bad">' + bad + ' issue' + (bad > 1 ? 's' : '') + '</span>' : w ? ' <span class="chip ok">Within limits</span>' : ' <span class="chip">No work</span>') + (function () { var pg = pageOf(n); return pg ? ' <span class="chip" id="pgchip" title="' + (pg.no ? 'Book ' + esc(pg.no) + ', ' : '') + 'page ' + pg.page + '"><span class="pgl">' + (pg.no ? 'Book ' + esc(pg.no) + ' · ' : '') + 'Page </span><span class="pgs">Pg </span>' + pg.page + '</span>' : ''; })() + '</div>'
+    var html = '<div class="wrap"><div class="daybar" id="daybar"><div class="day"><span class="dname">' + fmtDay(n) + '<span class="yr"> ' + new Date(n * 864e5).getUTCFullYear() + '</span></span>' + (n > nw.n ? ' <span class="chip">Plan</span>' : isToday ? ' <span class="chip ok">Today</span>' : '') + (bad ? ' <button type="button" class="chip bad" id="isschip" aria-label="Show ' + bad + ' issue' + (bad > 1 ? 's' : '') + '">' + bad + ' issue' + (bad > 1 ? 's' : '') + '</button>' : w ? ' <span class="chip ok">Within limits</span>' : ' <span class="chip">No work</span>') + (function () { var pg = pageOf(n); return pg ? ' <span class="chip" id="pgchip" title="' + (pg.no ? 'Book ' + esc(pg.no) + ', ' : '') + 'page ' + pg.page + '"><span class="pgl">' + (pg.no ? 'Book ' + esc(pg.no) + ' · ' : '') + 'Page </span><span class="pgs">Pg </span>' + pg.page + '</span>' : ''; })() + '</div>'
       + '<div class="daynav"><button class="btn" id="prev" aria-label="Previous day">‹</button><button class="btn" id="today">Today</button><input type="date" id="pick" aria-label="Go to date" value="' + keyOf(n) + '"><button class="btn" id="next" aria-label="Next day">›</button></div>' + (n >= nw.n && window.WDPlan && window.WDPlan.quick ? '<div class="canwork" id="canwork" role="status"><b>Checking…</b></div>' : '') + '</div>'
       + '<div class="cols"><div class="stack">'
       + '<div class="card stack sheetcard" style="gap:12px">'
       + '<div class="readout" id="readout"></div>'
-      + '<div class="sheet" id="sheet" role="group" aria-label="15 minute blocks for ' + fmtDay(n) + '">' + cells + '</div>'
+      + '<div class="sheet" id="sheet" role="group" aria-label="15 minute blocks for ' + fmtDay(n) + '">' + cells + '</div>' + stripHTML(dayF.filter(function (f) { return !f.warn; }))
       + '<div class="dtools' + (window.WDOffice ? '' : ' five') + '">' + optSelect('dayopt', opt) + '<button class="btn" id="addshift">Add shift</button>' + (window.WDOffice ? '<button class="btn" id="bookview">Book view</button><button class="btn" id="sendpages">Send pages</button>' : '') + '<button class="btn" id="copyprev">Copy yesterday</button><button class="btn" id="undo"' + (undo.length ? '' : ' disabled') + '>Undo</button><button class="btn danger" id="clear"' + (w ? '' : ' disabled') + '>Clear day</button></div>'
       + '<div class="legend"><span><i class="w"></i>Work</span><span><i></i>Rest</span><span><i class="n"></i>Night rest hours (10pm to 8am)</span>' + (opt === 'bfm' ? '<span><i class="l"></i>Long/night work</span>' : '') + '<span><i class="x"></i>Over a limit</span></div>'
       + (Object.keys(S.days).length < 3 ? '<p class="hint">Drag across the blocks to add work. Start the drag on a work block to remove it. On a phone, swipe sideways or press and hold to start.</p>' : '') + '</div>'
@@ -311,9 +319,10 @@
       + '</div><div class="stack">'
       + '<div class="card"><h3>Checks for this day</h3><div class="issues">' + (function () { var dc = dstChange(n); return dc ? '<div class="issue warn"><b>Daylight saving</b>Clocks go ' + (dc > 0 ? 'forward' : 'back') + ' ' + hm(Math.abs(dc) / 15) + ' on this day in ' + esc(S.settings.base) + '. Keep recording in your base time and write the change in Comments. The app counts this day as 24 hours, so check your totals by hand.</div>' : ''; })() + dayNotes(n).map(function (x) { return '<div class="issue warn"><b>Finish your record</b>' + esc(x) + '</div>'; }).join('') + loneBlocks(n).map(function (i) { return '<div class="issue warn" data-lone><b>Check this entry</b>Only 15 minutes of work at ' + clock(i) + ', with rest before and after. If it was a slip of the finger, remove it. One block can change where your 7-day and 14-day periods start.</div>'; }).join('') + (dayF.length ? dayF.map(issueHTML).join('') : '<div class="clean">✓ ' + (w ? 'No limit is broken by this day\'s entries.' : 'No work recorded. Counted as rest.') + '</div>') + '</div></div>'
       + '<div class="card"><h3>' + (isToday ? 'Where you stand now' : 'Standing at the end of this day') + '</h3><div class="meters">' + metersHTML(st, n) + '</div></div>'
-      + '<div class="card form" style="grid-template-columns:1fr"><h3>Day details</h3><label>Number plate<input id="plate" value="' + esc(d.plate != null ? d.plate : S.settings.plate) + '" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false"></label><label>Time of daily check (if your employer needs it)<input type="time" id="d-chk" value="' + esc(d.chk || '') + '"></label>' + (opt === 'std2' || opt === 'bfm2' ? '<label>Two-up driver name<input id="d-co" value="' + esc(d.co || '') + '" autocomplete="off"></label><label>Two-up driver licence number<input id="d-colic" inputmode="numeric" value="' + esc(d.colic || '') + '" autocomplete="off"></label>' : '') + '<label class="chk" style="flex-direction:row"><input type="checkbox" id="d-fit"' + (d.fit ? ' checked' : '') + '> Fit for duty</label><label>Comments (delays, officer notes)<textarea id="note">' + esc(d.note || '') + '</textarea></label></div>'
+      + '<div class="card form" style="grid-template-columns:1fr"><h3>Day details</h3><label>Number plate<input id="plate" value="' + esc(d.plate != null ? d.plate : startPlate(n)) + '" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false"></label><label>Time of daily check (if your employer needs it)<input type="time" id="d-chk" value="' + esc(d.chk || '') + '"></label>' + (opt === 'std2' || opt === 'bfm2' ? '<label>Two-up driver name<input id="d-co" value="' + esc(d.co || '') + '" autocomplete="off"></label><label>Two-up driver licence number<input id="d-colic" inputmode="numeric" value="' + esc(d.colic || '') + '" autocomplete="off"></label>' : '') + '<label class="chk" style="flex-direction:row"><input type="checkbox" id="d-fit"' + (d.fit ? ' checked' : '') + '> Fit for duty</label><label>Comments (delays, officer notes)<textarea id="note">' + esc(d.note || '') + '</textarea></label></div>'
       + '</div></div></div>';
     main.innerHTML = html; topOpt(n);
+    on('isschip', function () { var st = document.getElementById('bstrip'), vis = st && st.offsetParent !== null, t = vis ? st : main.querySelector('.issues'); if (vis) { var d0 = st.querySelector('details'); if (d0) d0.open = true; } if (t) t.scrollIntoView({ behavior: 'smooth', block: vis ? 'nearest' : 'start' }); });
     var db = document.getElementById('daybar'); if (db) main.style.setProperty('--dbh', db.offsetHeight + 'px');
     fitSheet();
     var cw = document.getElementById('canwork');
@@ -365,6 +374,65 @@
       + '<path d="' + p + '" fill="none" stroke="var(--work)" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/></g></svg>';
   }
   // After a rest the truck has not moved: the next "start work" gets the place and odometer of the "start rest".
+  /* ---------- trucks: a change of truck is saved on a work or rest change as ev[slot].v (new plate) ---------- */
+  var plateMemo = null;
+  function isChange(n, i) { var s = getS(n), before = i === 0 ? getS(n - 1)[D - 1] : s[i - 1]; return s[i] !== before; }
+  function truckIndex() { // truck changes and days with their own plate, oldest first
+    if (plateMemo) return plateMemo;
+    var T = [], P = [];
+    Object.keys(S.days).sort().forEach(function (k) {
+      var d = S.days[k], ev = d.ev, n = null;
+      if (d.plate != null && d.plate !== '') P.push(dayNum(k));
+      if (ev) Object.keys(ev).map(Number).sort(function (a, b) { return a - b; }).forEach(function (sl) { if (ev[sl] && ev[sl].v) { if (n == null) n = dayNum(k); if (isChange(n, sl)) T.push({ n: n, slot: sl, v: ev[sl].v }); } });
+    });
+    plateMemo = { T: T, P: P }; Promise.resolve().then(function () { plateMemo = null; });
+    return plateMemo;
+  }
+  function startPlate(n) { // the truck at the start of day n
+    var d = S.days[keyOf(n)]; if (d && d.plate != null && d.plate !== '') return d.plate;
+    var X = truckIndex(), tc = null, pd = null, i;
+    for (i = X.T.length - 1; i >= 0; i--) if (X.T[i].n < n) { tc = X.T[i]; break; }
+    for (i = X.P.length - 1; i >= 0; i--) if (X.P[i] < n) { pd = X.P[i]; break; }
+    return tc && (pd == null || pd <= tc.n) ? tc.v : S.settings.plate || '';
+  }
+  function plateAt(n, i) { // the truck in use at slot i of day n
+    var ev = (S.days[keyOf(n)] || {}).ev || {}, best = -1;
+    for (var k in ev) if (ev[k] && ev[k].v && +k <= i && +k > best && isChange(n, +k)) best = +k;
+    return best >= 0 ? ev[best].v : startPlate(n);
+  }
+  function truckChanges(n) { var ev = (S.days[keyOf(n)] || {}).ev || {}; return Object.keys(ev).map(Number).filter(function (k) { return ev[k] && ev[k].v && isChange(n, k); }).sort(function (a, b) { return a - b; }); }
+  function truckDialog(n, slot, done) {
+    var s = getS(n), list = []; for (var i = 0; i < D; i++) if (isChange(n, i)) list.push(i);
+    if (!list.length) return toast('Add your work for this day first. A truck change is saved at a work or rest change.', 7000);
+    if (slot == null || list.indexOf(slot) < 0) { var nb = nowBase(), cut = n === nb.n ? nb.i : D; slot = list[0]; list.forEach(function (x) { if (x <= cut) slot = x; }); }
+    modal('<h2>Change truck</h2><p class="hint">Use this when you move to another truck. The odometer check and your invoice then follow each truck on its own.</p><div class="form" style="grid-template-columns:1fr">'
+      + '<label>When did you change?<select id="tk-at">' + list.map(function (x) { return '<option value="' + x + '"' + (x === slot ? ' selected' : '') + '>' + clock(x) + ' · ' + (s[x] === 'w' ? 'Start work' : 'Start rest') + '</option>'; }).join('') + '</select></label>'
+      + '<label>New truck number plate<input id="tk-plate" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false"></label>'
+      + '<label>New truck odometer at the change<input id="tk-o" inputmode="numeric" pattern="[0-9]*" autocomplete="off"></label>'
+      + '<label>Old truck odometer at the change<input id="tk-vo" inputmode="numeric" pattern="[0-9]*" autocomplete="off"></label></div><p class="hint" id="tk-was"></p>'
+      + '<div class="acts" style="flex-wrap:wrap"><button class="btn pri" id="tk-ok" style="flex:1 1 100%">Save truck change</button><button class="btn danger" id="tk-rm" hidden>Remove this truck change</button><button class="btn" data-x>Cancel</button></div>', function (box, close) {
+      var q = function (id) { return box.querySelector(id); }, fin = function () { close(); if (done) done(); else render(); };
+      function fill() {
+        var sl = +q('#tk-at').value, e = ((S.days[keyOf(n)] || {}).ev || {})[sl] || {}, old = plateAt(n, sl - 1);
+        q('#tk-plate').value = e.v || ''; q('#tk-o').value = e.v ? e.o || '' : ''; q('#tk-rm').hidden = !e.v;
+        var prev = lastOdoBefore(n, old, sl), lo = e.vo || '';
+        if (!e.v && e.o) { if (s[sl] === 'w' && !e.c && prev !== null && odoNum(e.o) !== prev) q('#tk-o').value = e.o; else lo = lo || e.o; } // a new reading typed at a start of work belongs to the new truck
+        if (!lo && prev !== null) lo = String(prev);
+        q('#tk-vo').value = lo; q('#tk-was').textContent = old ? 'Truck before this change: ' + old + '.' : 'No number plate is saved before this change. You can add your usual plate under More.';
+      }
+      q('#tk-at').addEventListener('change', fill); fill();
+      q('#tk-ok').addEventListener('click', function () {
+        var sl = +q('#tk-at').value, v = q('#tk-plate').value.trim().toUpperCase(), o = q('#tk-o').value.trim(), vo = q('#tk-vo').value.trim(), old = plateAt(n, sl - 1);
+        if (!v) return toast('Enter the number plate of the new truck.');
+        if (v === old) return toast(v + ' is already your truck at this time.');
+        snapshot(); var d = day(n); d.ev = d.ev || {}; var e = Object.assign({}, d.ev[sl], { v: v }); delete e.c;
+        if (o) e.o = o; else if (!(d.ev[sl] || {}).v && vo && e.o === vo) delete e.o; // the old truck's reading does not belong to the new truck
+        if (vo) e.vo = vo; else delete e.vo;
+        d.ev[sl] = e; d.t = Date.now(); dirty(n); addRego('truck', v); save(); fin(); toast('Truck changed to ' + v + ' at ' + clock(sl) + '.');
+      });
+      q('#tk-rm').addEventListener('click', function () { var sl = +q('#tk-at').value, d = day(n); if (!d.ev || !d.ev[sl]) return; snapshot(); delete d.ev[sl].v; delete d.ev[sl].vo; d.t = Date.now(); dirty(n); save(); fin(); toast('Truck change removed.'); });
+    });
+  }
   function carry(n) {
     var s = getS(n), d = S.days[keyOf(n)], changed = false; if (!d) return false;
     for (var i = 0; i < D; i++) {
@@ -374,8 +442,9 @@
       while (steps++ < 4 * D) { var pj = j - 1, pd = dn; if (pj < 0) { pj = D - 1; pd = dn - 1; } if (getS(pd)[pj] === 'w') break; j = pj; dn = pd; }
       if (steps >= 4 * D) continue;
       src = ((S.days[keyOf(dn)] || {}).ev || {})[j]; if (!src || !(src.p || src.o)) continue;
-      if (e && e.c && e.p === src.p && e.o === src.o && e.k === src.k) continue;
-      d.ev = d.ev || {}; d.ev[i] = { c: 1 }; if (src.p) { d.ev[i].p = src.p; if (src.k) d.ev[i].k = src.k; } if (src.o) d.ev[i].o = src.o; changed = true;
+      var tv = e && e.v ? e : null, wantO = tv ? undefined : src.o;
+      if (e && e.c && e.p === src.p && e.o === wantO && e.k === src.k) continue;
+      d.ev = d.ev || {}; d.ev[i] = { c: 1 }; if (tv) { d.ev[i].v = tv.v; if (tv.vo) d.ev[i].vo = tv.vo; } if (src.p) { d.ev[i].p = src.p; if (src.k) d.ev[i].k = src.k; } if (wantO) d.ev[i].o = wantO; changed = true;
     }
     if (changed) { d.t = Date.now(); dirty(n); save(); }
     return changed;
@@ -383,8 +452,8 @@
   function changesHTML(n, s, d) {
     carry(n); d = S.days[keyOf(n)] || d;
     var prev = getS(n - 1)[D - 1], rows = '', ev = d.ev || {};
-    for (var i = 0; i < D; i++) { var before = i === 0 ? prev : s[i - 1]; if (s[i] !== before) { var e = ev[i] || {}; rows += '<tr><td class="num">' + clock(i) + '</td><td>' + (s[i] === 'w' ? 'Start work' : 'Start rest') + '</td><td><button type="button" class="place' + (e.p ? '' : ' empty') + '" data-place="' + i + '" aria-label="Place at ' + clock(i) + '">' + (e.p ? esc(e.p) + (e.k || e.c ? '<small>' + esc(KINDS[e.k] || '') + (e.c ? (KINDS[e.k] ? ' · ' : '') + 'same as rest' : '') + '</small>' : '') : 'Choose place') + '</button></td><td><input data-ev="' + i + '" data-f="o" inputmode="numeric" pattern="[0-9]*" value="' + esc(e.o || '') + '" placeholder="Odometer" aria-label="Odometer at ' + clock(i) + '"></td></tr>'; } }
-    return '<div class="card"><h3>Work and rest changes</h3>' + (rows ? '<div class="tw"><table><thead><tr><th class="num">Time</th><th>Change</th><th>Place</th><th>Odometer</th></tr></thead><tbody>' + rows + '</tbody></table></div>' : '<p class="hint">No changes on this day.</p>') + '</div>';
+    for (var i = 0; i < D; i++) { var before = i === 0 ? prev : s[i - 1]; if (s[i] !== before) { var e = ev[i] || {}; rows += '<tr><td class="num">' + clock(i) + '</td><td>' + (s[i] === 'w' ? 'Start work' : 'Start rest') + (e.v ? '<small class="trk">Truck ' + esc(e.v) + '</small>' : '') + '</td><td><button type="button" class="place' + (e.p ? '' : ' empty') + '" data-place="' + i + '" aria-label="Place at ' + clock(i) + '">' + (e.p ? esc(e.p) + (e.k || e.c ? '<small>' + esc(KINDS[e.k] || '') + (e.c ? (KINDS[e.k] ? ' · ' : '') + 'same as rest' : '') + '</small>' : '') : 'Choose place') + '</button></td><td><input data-ev="' + i + '" data-f="o" inputmode="numeric" pattern="[0-9]*" value="' + esc(e.o || '') + '" placeholder="Odometer" aria-label="Odometer at ' + clock(i) + '"></td></tr>'; } }
+    return '<div class="card"><div class="cardhead"><h3>Work and rest changes</h3>' + (rows ? '<button type="button" class="btn sm" id="tk-open">Change truck</button>' : '') + '</div>' + (rows ? '<div class="tw"><table><thead><tr><th class="num">Time</th><th>Change</th><th>Place</th><th>Odometer</th></tr></thead><tbody>' + rows + '</tbody></table></div>' : '<p class="hint">No changes on this day.</p>') + '</div>';
   }
 
   function bindDiary(n, w, lnc, opt) {
@@ -458,6 +527,7 @@
     document.getElementById('plate').addEventListener('change', function (e) { day(n).plate = e.target.value.trim().toUpperCase(); day(n).t = Date.now(); dirty(n); save(); });
     document.getElementById('note').addEventListener('change', function (e) { day(n).note = e.target.value; day(n).t = Date.now(); dirty(n); save(); });
     main.querySelectorAll('button[data-place]').forEach(function (b) { b.addEventListener('click', function () { placeDialog(n, +b.dataset.place); }); });
+    on('tk-open', function () { var mt = {}; dayNotes(n, mt); truckDialog(n, mt.truckAt); });
     main.querySelectorAll('input[data-ev]').forEach(function (inp) { inp.addEventListener('change', function () { var d = day(n); d.ev = d.ev || {}; d.ev[inp.dataset.ev] = d.ev[inp.dataset.ev] || {}; d.ev[inp.dataset.ev][inp.dataset.f] = inp.value.trim(); delete d.ev[inp.dataset.ev].c; d.t = Date.now(); dirty(n); save(); var bad = dayNotes(n).filter(function (x) { return /odometer (reading is lower|goes up)/i.test(x); })[0]; if (bad) toast(bad, 7000); }); });
   }
   function on(id, fn) { var e = document.getElementById(id); if (e) e.addEventListener('click', fn); }
@@ -587,7 +657,7 @@
   }
   function pageSvg(APS, n) { var pg = pageOf(n); return APS.diaryPage(diaryDay(n), pg ? { number: String(pg.page), status: 'Active' } : null, pg && pg.no ? { number: pg.no } : null); }
   /* ---------- saved trucks and trailers, capital letters, suggestions ---------- */
-  var REGO = { 'plate': 'truck', 's-plate': 'truck', 'su-plate': 'truck', 'fv-pm': 'truck', 'fv-t1': 'trailer', 'fv-t2': 'trailer', 'fv-t3': 'trailer' }, UPPER = { 's-accr': 1, 's-book': 1, 'fv-accreditation': 1, 'ta-from': 1, 'ta-to': 1 };
+  var REGO = { 'tk-plate': 'truck', 'plate': 'truck', 's-plate': 'truck', 'su-plate': 'truck', 'fv-pm': 'truck', 'fv-t1': 'trailer', 'fv-t2': 'trailer', 'fv-t3': 'trailer' }, UPPER = { 's-accr': 1, 's-book': 1, 'fv-accreditation': 1, 'ta-from': 1, 'ta-to': 1 };
   function regoKey(v) { return String(v).toUpperCase().replace(/[^A-Z0-9]/g, ''); }
   function regos(kind) { var r = S.settings.regos || (S.settings.regos = { truck: [], trailer: [] }); if (!r[kind]) r[kind] = []; return r[kind]; }
   function addRego(kind, v) {
@@ -637,16 +707,16 @@
   // no pinch or double-tap zoom on the app screens (document previews can still be zoomed)
   document.addEventListener('gesturestart', function (e) { if (!(e.target.closest && e.target.closest('.paper-scroll, [data-zoom]'))) e.preventDefault(); }, { passive: false });
   function diaryDay(n) {
-    var k = keyOf(n), d = S.days[k] || {}, s = getS(n), opt = optOf(n), ev = d.ev || {}, changes = {}, plate = d.plate != null && d.plate !== '' ? d.plate : S.settings.plate || '';
+    var k = keyOf(n), d = S.days[k] || {}, s = getS(n), opt = optOf(n), ev = d.ev || {}, changes = {}, plate = startPlate(n), tnote = truckChanges(n).map(function (sl) { var e = ev[sl]; return pad(Math.floor(sl / 4)) + ':' + pad((sl % 4) * 15) + ' changed truck to ' + e.v + (e.o ? ', odometer ' + e.o : '') + (e.vo ? ' (old truck ' + plateAt(n, sl - 1) + ' at ' + e.vo + ')' : '') + '.'; }).join(' ');
     var lastP = null; // the last place and odometer written on the page
     Object.keys(ev).map(Number).sort(function (x, y) { return x - y; }).forEach(function (sl) {
       var e = ev[sl]; if (!e || !(e.p || e.o)) return;
       var before = sl === 0 ? getS(n - 1)[D - 1] : s[sl - 1]; if (s[sl] === before) return; // no change of work or rest at this time any more
       if (lastP && lastP.p === (e.p || '') && lastP.o === (e.o || '') && sl - lastP.slot < 4) return; // same place and reading less than an hour ago
-      changes[sl] = { slot: sl, location: e.p || '', odometer: e.o || '', restType: 'stationary', note: '', vehicle: plate }; lastP = { slot: sl, p: e.p || '', o: e.o || '' };
+      changes[sl] = { slot: sl, location: e.p || '', odometer: e.o || '', restType: 'stationary', note: '', vehicle: plateAt(n, sl) }; lastP = { slot: sl, p: e.p || '', o: e.o || '' };
     });
     var scheme = opt === 'bfm' || opt === 'bfm2' ? 'BFM' : opt === 'custom' ? 'AFM' : 'Standard';
-    return { date: k, slots: s.split('').map(function (c) { return c === 'w' ? 'work' : 'rest'; }), changes: changes, vehicle: plate, comments: d.note || '',
+    return { date: k, slots: s.split('').map(function (c) { return c === 'w' ? 'work' : 'rest'; }), changes: changes, vehicle: plate, comments: (d.note || '') + (tnote ? (d.note ? ' ' : '') + tnote : ''),
       dailyCheckTime: d.chk || '', fitForDuty: !!d.fit,
       profile: { name: S.settings.name || '', licence: S.settings.licence || '', base: S.settings.base, scheme: scheme, twoUp: opt === 'std2' || opt === 'bfm2', coDriver: d.co || '', coLicence: d.colic || '', coScheme: '', coBase: '' } };
   }
@@ -692,24 +762,32 @@
     return out;
   }
   function odoNum(v) { var o = parseFloat(String(v == null ? '' : v).replace(/[,\s]/g, '')); return isFinite(o) ? o : null; }
-  function lastOdoBefore(n) { for (var d = n - 1; d >= n - 7; d--) { var ev = (S.days[keyOf(d)] || {}).ev || {}, ks = Object.keys(ev).map(Number).sort(function (x, y) { return y - x; }); for (var q = 0; q < ks.length; q++) { var o = odoNum(ev[ks[q]].o); if (o !== null) return o; } } return null; }
-  function dayNotes(n) { // things to fix in the record itself: missing places and odometers, readings that cannot be right
+  function lastOdoBefore(n, plate, slot) { // last reading of this truck before day n (or before slot on day n)
+    for (var d = slot != null ? n : n - 1; d >= n - 7; d--) {
+      var ev = (S.days[keyOf(d)] || {}).ev || {}, ks = Object.keys(ev).map(Number).sort(function (x, y) { return y - x; });
+      for (var q = 0; q < ks.length; q++) { if (d === n && slot != null && ks[q] >= slot) continue; var o = odoNum(ev[ks[q]].o); if (o !== null && (plate == null || plateAt(d, ks[q]) === plate)) return o; }
+    }
+    return null;
+  }
+  function dayNotes(n, meta) { // things to fix in the record itself: missing places and odometers, readings that cannot be right
     carry(n);
-    var s = getS(n), d = S.days[keyOf(n)] || {}, ev = d.ev || {}, prev = getS(n - 1)[D - 1], miss = 0, missO = 0, out = [], last = lastOdoBefore(n), lastSlot = -1, back = false, jump = null;
+    var s = getS(n), d = S.days[keyOf(n)] || {}, ev = d.ev || {}, prev = getS(n - 1)[D - 1], miss = 0, missO = 0, out = [], by = {}, back = false, jump = null;
     var nwN = nowBase(), lim = n === nwN.n ? nwN.i : n > nwN.n ? -1 : D; // changes that have not happened yet are not missing anything
     for (var i = 0; i < D; i++) {
       var before = i === 0 ? prev : s[i - 1]; if (i > lim) break; if (s[i] === before) continue;
       var e = ev[i] || {}, o = odoNum(e.o); if (!e.p) miss++; if (o === null) { missO++; continue; }
-      if (last !== null && o < last) back = true;
-      if (last !== null && lastSlot >= 0 && o > last) { var w = 0; for (var q = lastSlot; q < i; q++) if (s[q] === 'w') w++; var km = o - last; if (km > w * 27.5 + 10 && !jump) jump = { km: Math.round(km), w: w, at: i }; } // more than 110 km/h of work time
-      last = o; lastSlot = i;
+      var pl = plateAt(n, i); if (!by[pl]) by[pl] = { o: lastOdoBefore(n, pl), slot: -1 }; // each truck has its own odometer
+      var last = by[pl].o, lastSlot = by[pl].slot;
+      if (last !== null && o < last) { back = true; if (meta && meta.truckAt == null) meta.truckAt = i; }
+      if (last !== null && lastSlot >= 0 && o > last) { var w = 0; for (var q = lastSlot; q < i; q++) if (s[q] === 'w') w++; var km = o - last; if (km > w * 27.5 + 10 && !jump) { jump = { km: Math.round(km), w: w, at: i }; if (meta && meta.truckAt == null) meta.truckAt = i; } } // more than 110 km/h of work time
+      by[pl].o = o; by[pl].slot = i;
     }
     if (!hasWork(n)) return out;
     var rm = S.settings.remind || 'all'; if (rm === 'off') miss = 0; if (rm !== 'all') missO = 0;
     if (miss) out.push(miss + (miss === 1 ? ' change has' : ' changes have') + ' no place. The work diary needs the place at each work and rest change.');
     if (missO) out.push(missO + (missO === 1 ? ' change has' : ' changes have') + ' no odometer reading.');
-    if (back) out.push('An odometer reading is lower than the one before it. Check the numbers.');
-    if (jump) out.push('The odometer goes up ' + jump.km.toLocaleString('en-AU') + ' km by ' + clock(jump.at) + ', with only ' + hm(jump.w) + ' of work before it. Check the numbers.');
+    if (back) out.push('An odometer reading is lower than the one before it. Check the numbers. If you changed truck, tap Change truck.');
+    if (jump) out.push('The odometer goes up ' + jump.km.toLocaleString('en-AU') + ' km by ' + clock(jump.at) + ', with only ' + hm(jump.w) + ' of work before it. Check the numbers. If you changed truck, tap Change truck.');
     if (n < nwN.n && !d.fit && rm !== 'off') out.push('Fit for duty is not ticked.');
     return out;
   }
@@ -761,9 +839,9 @@
     var openF = A.findings.filter(function (f) { return !f.warn && f.at >= off - 14 * D && f.at < T; });
     // things that need your attention
     var att = '', empties = emptyDays(nw.n), notes = [], noteDays = [];
-    [0, 1, 2].forEach(function (b) { var dn = nw.n - b, L = (S.days[keyOf(dn)] || {}).skip ? [] : dayNotes(dn); if (L.length) { noteDays.push(dn); L.forEach(function (x) { notes.push((b === 0 ? 'Today' : b === 1 ? 'Yesterday' : fmtDay(dn)) + ': ' + x); }); } });
+    var tfix = null; [0, 1, 2].forEach(function (b) { var dn = nw.n - b, mt = {}, L = (S.days[keyOf(dn)] || {}).skip ? [] : dayNotes(dn, mt); if (mt.truckAt != null && !tfix) tfix = dn + ':' + mt.truckAt; if (L.length) { noteDays.push(dn); L.forEach(function (x) { notes.push((b === 0 ? 'Today' : b === 1 ? 'Yesterday' : fmtDay(dn)) + ': ' + x); }); } });
     if (empties.length) att += '<div class="attn"><b>' + empties.length + (empties.length === 1 ? ' day has' : ' days have') + ' no entry</b><span>' + empties.slice(-6).map(function (n) { return fmtDay(n); }).join(', ') + (empties.length > 6 ? ' and more' : '') + '. They are counted as rest. Were you resting?</span><div class="tools"><button class="btn sm pri" id="at-rest">Yes, all rest days</button><button class="btn sm" id="at-open">Open ' + fmtDay(empties[empties.length - 1]) + '</button></div></div>';
-    if (notes.length) att += '<div class="attn"><b>Finish your record</b><ul class="todo">' + notes.slice(0, 6).map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + (notes.length > 6 ? '<li>and ' + (notes.length - 6) + ' more</li>' : '') + '</ul><div class="tools">' + noteDays.map(function (dn) { return '<button class="btn sm" data-fix="' + dn + '">Fix ' + (dn === nw.n ? 'today' : dn === nw.n - 1 ? 'yesterday' : fmtDay(dn)) + '</button>'; }).join('') + '<button class="btn sm" id="at-skip">Skip</button></div></div>';
+    if (notes.length) att += '<div class="attn"><b>Finish your record</b><ul class="todo">' + notes.slice(0, 6).map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + (notes.length > 6 ? '<li>and ' + (notes.length - 6) + ' more</li>' : '') + '</ul><div class="tools">' + noteDays.map(function (dn) { return '<button class="btn sm" data-fix="' + dn + '">Fix ' + (dn === nw.n ? 'today' : dn === nw.n - 1 ? 'yesterday' : fmtDay(dn)) + '</button>'; }).join('') + (tfix ? '<button class="btn sm" id="at-truck" data-t="' + tfix + '">Change truck</button>' : '') + '<button class="btn sm" id="at-skip">Skip</button></div></div>';
     var recDays = Object.keys(S.days).filter(function (k) { return S.days[k].s && S.days[k].s.indexOf('w') >= 0; }).length, since = S.settings.lastBackup || S.settings.firstUse || Date.now(), bdays = Math.floor((Date.now() - since) / 864e5);
     if (!HOSTED && !driveOn() && recDays > 0 && bdays >= 7) att += '<div class="attn"><b>No backup for ' + bdays + ' days</b><span>Your records are only on this phone.</span><div class="tools"><button class="btn sm" id="at-backup">Go to backup</button></div></div>';
     var tipLine = (function () { if (st.m.working || S.settings.tips === false || !window.WDCoach) return ''; var tip = window.WDCoach.check(nw.n, nw.i); return tip && tip.kind !== 'warn' ? '<p class="note" style="border-color:var(--work);color:var(--ink)">' + esc(tip.kind === 'tip' ? tip.text : tip.text + ' ' + tip.gain) + '</p>' : ''; })();
@@ -793,6 +871,7 @@
     on('goplan', function () { location.hash = window.WDPlan ? '#plan' : '#fortnight'; });
     on('at-rest', function () { empties.forEach(function (n) { var d = day(n); d.c = 1; d.t = Date.now(); dirty(n); }); save(); renderNow(); toast('Marked as rest days.'); });
     on('at-open', function () { focus = empties[empties.length - 1]; location.hash = '#diary'; });
+    on('at-truck', function () { var t = document.getElementById('at-truck').dataset.t.split(':'); truckDialog(+t[0], +t[1], renderNow); });
     on('at-skip', function () { noteDays.forEach(function (dn) { var d = day(dn); d.skip = 1; d.t = Date.now(); dirty(dn); }); save(); renderNow(); toast('Skipped. You can turn these reminders off under More.', 6000); });
     main.querySelectorAll('[data-fix]').forEach(function (b) { b.addEventListener('click', function () { focus = +b.dataset.fix; location.hash = '#diary'; setTimeout(function () { var t = main.querySelector('button[data-place]'); if (t) t.scrollIntoView({ block: 'center' }); }, 250); }); });
     on('at-backup', function () { location.hash = '#more'; });

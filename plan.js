@@ -90,7 +90,7 @@
       }
       out.avail.push(av);
     }
-    out.planW = W; return out;
+    out.planW = W; out.base = base; out.times = {}; return out;
   }
   function limits(c) { // plain "due" lines from the standing right now
     var L = c.st.m.list, by = {}, out = []; L.forEach(function (m) { by[m.id] = m; });
@@ -155,21 +155,92 @@
   }
 
   /* ---------- availability report ---------- */
-  function report(pl, days) {
-    var c = pl.c, u = pl.u, p = P(), st = WD.S.settings, o = FM.OPTIONS[c.opt];
-    var rows = pl.avail.slice(0, days).map(function (a) {
-      var d = WD.fmtDay(c.n + a.day);
-      return { day: d, n: a.n, text: a.n ? a.n + ' shift' + (a.n > 1 ? 's' : '') + ' in a row from ' + WD.clock(u.start) + (a.n >= MAXROW ? ' or more' : '') : 'Not available' + (a.note ? ' (' + a.note + ')' : a.why ? ' (' + a.why + ')' : ''), work: a.n * u.work };
+  // Can a full usual shift start at slot t? Work already in the diary is kept, and no rule may be broken.
+  function startCheck(pl, t) {
+    var c = pl.c, u = pl.u, W = c.W;
+    if (t < c.T) return 'time passed';
+    for (var y = t; y < t + u.span && y < W.length; y++) if (W[y]) return 'already planned';
+    var T = W.slice(); put(T, t, u.tpl); var f = firstNew(T, pl.base, c);
+    return f ? reason(f) || 'limit' : '';
+  }
+  function inRow(pl, a0) { // usual shifts on days in a row, from a start at a0
+    var c = pl.c, u = pl.u, t2 = c.W.slice(), n = 0;
+    for (var k = 0; k < MAXROW; k++) {
+      var p0 = a0 + k * D, clash = false; for (var y = p0; y < p0 + u.span && y < t2.length; y++) if (t2[y]) { clash = true; break; }
+      if (clash) break; var t3 = t2.slice(); put(t3, p0, u.tpl); if (firstNew(t3, pl.base, c)) break; t2 = t3; n = k + 1;
+    }
+    return n;
+  }
+  // Start times that work on one day. Checked each hour, then the edges to 15 minutes.
+  function dayTimes(pl, day) {
+    var c = pl.c, lo = Math.max(c.T, c.off + day * D), hi = c.off + (day + 1) * D, pts = [], t, memo = {}, why = '';
+    var ok = function (x) { if (!(x in memo)) { memo[x] = startCheck(pl, x); } if (memo[x]) why = memo[x]; return !memo[x]; };
+    if (lo >= hi) return { wins: [], full: false, why: 'time passed' };
+    pts.push(lo); for (t = Math.ceil((lo + 1) / 4) * 4; t < hi; t += 4) pts.push(t); if (pts[pts.length - 1] !== hi - 1) pts.push(hi - 1);
+    var wins = [], cur = null, prev = null, prevOk = false, all = true;
+    pts.forEach(function (x) {
+      var o = ok(x), q;
+      if (prev !== null && o !== prevOk) { // find the exact edge between two checks
+        if (o) { var st = x; for (q = x - 1; q > prev; q--) { if (ok(q)) st = q; else break; } cur = [st, x]; }
+        else { var en = prev; for (q = prev + 1; q < x; q++) { if (ok(q)) en = q; else break; } cur[1] = en; wins.push(cur); cur = null; }
+      } else if (o) { if (!cur) cur = [x, x]; else cur[1] = x; }
+      if (!o) all = false; prev = x; prevOk = o;
     });
+    if (cur) wins.push(cur);
+    var whyUsual = ''; if (!wins.length) { whyUsual = memo[c.off + day * D + pl.u.start]; if (whyUsual === undefined) whyUsual = why; }
+    return { wins: wins, full: all, lo: lo, hi: hi, why: wins.length ? '' : whyUsual || why };
+  }
+  function ensureTimes(pl, days, done) { // worked out day by day, so the screen never freezes
+    var c = pl.c, need = Math.min(DAYS, days + 2), day = 0, open = false;
+    var lastWork = -1; for (var x = c.W.length - 1; x >= c.T; x--) if (c.W[x]) { lastWork = x; break; }
+    (function step() {
+      var t0 = Date.now();
+      while (day < need) {
+        if (!pl.times[day]) {
+          var lo = Math.max(c.T, c.off + day * D), hi = c.off + (day + 1) * D;
+          pl.times[day] = open ? { wins: [[lo, hi - 1]], full: true, lo: lo, hi: hi, why: '' } : dayTimes(pl, day);
+        }
+        // every start on this day works and no later work is in the diary: with more rest, later days work too
+        if (pl.times[day].full && lastWork < c.off + day * D) open = true;
+        day++;
+        if (Date.now() - t0 > 60 && day < need) return setTimeout(step, 0);
+      }
+      done();
+    })();
+  }
+  function winText(pl, T) {
+    var c = pl.c;
+    if (T.full) return T.lo > c.off + Math.floor((T.lo - c.off) / D) * D ? 'from now' : 'any time';
+    return T.wins.slice(0, 2).map(function (w, i) { return w[1] >= T.hi - 1 ? 'from ' + WD.clock(w[0]) : w[0] === w[1] ? 'at ' + WD.clock(w[0]) : (w[0] === T.lo && T.lo === c.T ? 'now' : WD.clock(w[0])) + ' to ' + WD.clock(w[1]); }).join(', ') + (T.wins.length > 2 ? ' and later' : '');
+  }
+  function report(pl, days) {
+    var c = pl.c, u = pl.u, p = P(), st = WD.S.settings, o = FM.OPTIONS[c.opt], first = null;
+    var when = function (t) { return WD.fmtDay(c.n + Math.floor((t - c.off) / D)) + ' ' + WD.clock(t); };
+    var nextFrom = function (d) { for (var k = d; k < DAYS; k++) { var T = pl.times[k]; if (!T) return null; if (T.wins.length) return T.wins[0][0]; } return null; };
+    var rows = pl.avail.slice(0, days).map(function (a) {
+      var d = WD.fmtDay(c.n + a.day), T = pl.times[a.day];
+      if (!T) return { day: d, n: a.n, text: a.n ? a.n + ' shift' + (a.n > 1 ? 's' : '') + ' in a row from ' + WD.clock(u.start) : 'Not available', work: a.n * u.work };
+      if (!T.wins.length) { var nx = nextFrom(a.day + 1); return { day: d, n: 0, text: 'Not available' + (T.why && T.why !== 'time passed' ? ' (' + T.why + ')' : '') + (nx != null ? '. Next start ' + when(nx) : ''), work: 0 }; }
+      if (first == null) first = T.wins[0][0];
+      var us = a.at, usualOk = T.wins.some(function (w) { return us >= w[0] && us <= w[1]; }), from = usualOk ? us : T.wins[0][0];
+      if (T.n == null) T.n = usualOk && a.n ? a.n : Math.max(1, inRow(pl, from));
+      return { day: d, n: T.n, text: 'Start ' + winText(pl, T) + ' · ' + (T.n >= MAXROW ? T.n + ' or more shifts' : T.n + ' shift' + (T.n > 1 ? 's' : '')) + (T.n > 1 ? ' in a row' : ''), work: T.n * u.work };
+    });
+    var plan = [], i = c.T, end = c.off + days * D; if (c.working) while (i < end && c.W[i]) i++;
+    while (i < end && plan.length < 3) { if (c.W[i]) { var s0 = i; while (i < end && c.W[i]) i++; plan.push(when(s0) + ' to ' + WD.clock(i)); } else i++; }
     var trips = p.trips.map(function (t) { var fit = tripFit(pl, tripShifts(t, u)).filter(function (d) { return d < days; }); return { name: t.name, hours: hm(Math.ceil(t.hours * 4)), days: fit.map(function (d) { return WD.fmtDay(c.n + d).split(' ').slice(0, 2).join(' '); }) }; });
-    return { name: st.name || 'Driver', option: o.name, base: st.base, made: WD.fmtDay(c.n, true) + ' ' + WD.clock(c.T - c.off), from: WD.fmtDay(c.n), to: WD.fmtDay(c.n + days - 1), shift: shiftText(u), rows: rows, trips: trips, limits: limits(c), days: days };
+    return { name: st.name || 'Driver', option: o.name, base: st.base, made: WD.fmtDay(c.n, true) + ' ' + WD.clock(c.T - c.off), from: WD.fmtDay(c.n), to: WD.fmtDay(c.n + days - 1), shift: shiftText(u), rows: rows, trips: trips, limits: limits(c), days: days,
+      next: first != null ? (first <= c.T ? 'now' : when(first)) : (nextFrom(days) != null ? when(nextFrom(days)) : ''), planned: plan };
   }
   function reportText(r) {
-    var L = ['DRIVER AVAILABILITY', r.name + ' · ' + r.option + ' · ' + r.base + ' time', r.from + ' to ' + r.to + ' (made ' + r.made + ')', 'Usual shift: ' + r.shift, ''];
+    var L = ['DRIVER AVAILABILITY', r.name + ' · ' + r.option + ' · ' + r.base + ' time', r.from + ' to ' + r.to + ' (made ' + r.made + ')', 'Usual shift: ' + r.shift];
+    if (r.next) L.push('Next start: ' + r.next);
+    if (r.planned && r.planned.length) L.push('Counts work already in the diary: ' + r.planned.join('; '));
+    L.push('');
     r.rows.forEach(function (x) { L.push(x.day + ': ' + x.text); });
     if (r.trips.length) { L.push('', 'TRIPS'); r.trips.forEach(function (t) { L.push(t.name + ' (' + t.hours + ' work): ' + (t.days.length ? 'can start ' + t.days.join(', ') : 'does not fit in this period')); }); }
     L.push('', 'LIMITS NOW'); r.limits.forEach(function (x) { L.push(x[0] + ': ' + x[1]); });
-    L.push('', 'Each line assumes no other work before that start day. Legal limits only, not a fitness check.');
+    L.push('', 'Start times are for one full usual shift. Each line assumes no other work before that start, except work already in the diary. Legal limits only, not a fitness check.');
     return L.join('\n');
   }
   function ascii(s) { return String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/·/g, '-').replace(/[^\x20-\x7e]/g, ''); }
@@ -178,11 +249,13 @@
     var R = function (x, yy, ww, hh, fill) { return '<rect x="' + x + '" y="' + yy + '" width="' + ww + '" height="' + hh + '" fill="' + fill + '" stroke="none"/>'; };
     h += R(0, 0, 595.28, 86, '#0f1a28') + T(x0, 40, 'DRIVER AVAILABILITY', 24, true, 'start', '#ffffff') + T(x0, 62, r.name + '  -  ' + r.option + '  -  ' + r.base + ' time', 12, false, 'start', '#c9d6e6') + T(x0 + w, 40, r.from + ' to ' + r.to, 13, true, 'end', '#ffffff') + T(x0 + w, 62, 'Made ' + r.made, 10, false, 'end', '#c9d6e6');
     y = 112; h += T(x0, y, 'USUAL SHIFT', 9, true, 'start', '#566475') + T(x0 + 90, y, r.shift, 12, true);
-    y += 22; var rh = r.days > 7 ? 22 : 30, c1 = x0 + 10, c2 = x0 + 120, c3 = x0 + w - 10;
-    h += R(x0, y, w, 22, '#1b4fd0') + T(c1, y + 15, 'START DAY', 9, true, 'start', '#ffffff') + T(c2, y + 15, 'CAN DO', 9, true, 'start', '#ffffff') + T(c3, y + 15, 'WORK HOURS', 9, true, 'end', '#ffffff'); y += 22;
+    if (r.next) { y += 18; h += T(x0, y, 'NEXT START', 9, true, 'start', '#566475') + T(x0 + 90, y, r.next, 12, true, 'start', '#17794a'); }
+    if (r.planned && r.planned.length) { y += 16; h += T(x0, y, 'IN DIARY', 9, true, 'start', '#566475') + T(x0 + 90, y, 'Counts work already planned: ' + r.planned.slice(0, 2).join('; '), 10, false, 'start', '#566475'); }
+    y += 22; var rh = r.days > 7 ? 22 : 30, c1 = x0 + 10, c2 = x0 + 92, c3 = x0 + w - 10, fs = r.days > 7 ? 10 : 10.5;
+    h += R(x0, y, w, 22, '#1b4fd0') + T(c1, y + 15, 'START DAY', 9, true, 'start', '#ffffff') + T(c2, y + 15, 'CAN START', 9, true, 'start', '#ffffff') + T(c3, y + 15, 'WORK HOURS', 9, true, 'end', '#ffffff'); y += 22;
     r.rows.forEach(function (row, i) {
       h += R(x0, y, w, rh, row.n ? (i % 2 ? '#eef3fb' : '#ffffff') : '#f1f1f1') + R(x0, y, 5, rh, row.n >= 2 ? '#17794a' : row.n === 1 ? '#b05a06' : '#9aa5b1');
-      h += T(c1, y + rh / 2 + 4, row.day, 11.5, true) + T(c2, y + rh / 2 + 4, row.text, 11.5, false, 'start', row.n ? '#131e2b' : '#566475') + T(c3, y + rh / 2 + 4, row.n ? hm(row.work) : '-', 11.5, row.n > 0, 'end');
+      h += T(c1, y + rh / 2 + 4, row.day, 11, true) + T(c2, y + rh / 2 + 4, row.text, fs, false, 'start', row.n ? '#131e2b' : '#566475') + T(c3, y + rh / 2 + 4, row.n ? hm(row.work) : '-', 11, row.n > 0, 'end');
       y += rh;
     });
     h += '<line x1="' + x0 + '" y1="' + y + '" x2="' + (x0 + w) + '" y2="' + y + '" stroke="#d3dae3" stroke-width="1"/>';
@@ -190,7 +263,7 @@
     if (r.trips.length) { h += T(x0, y, 'TRIPS', 9, true, 'start', '#566475'); y += 16; r.trips.slice(0, 6).forEach(function (t) { var ok = t.days.length > 0; h += R(x0, y - 10, 5, 13, ok ? '#17794a' : '#c32222') + T(c1, y, t.name + ' (' + t.hours + ' work)', 11, true) + T(x0 + 250, y, ok ? 'Can start: ' + t.days.slice(0, 5).join(', ') + (t.days.length > 5 ? ' and ' + (t.days.length - 5) + ' more days' : '') : 'Does not fit in this period', 10.5, false, 'start', ok ? '#131e2b' : '#c32222'); y += 18; }); y += 10; }
     h += T(x0, y, 'LIMITS NOW', 9, true, 'start', '#566475'); y += 16;
     r.limits.slice(0, 7).forEach(function (x) { h += T(c1, y, x[0], 10.5, true) + T(x0 + 250, y, x[1], 10.5); y += 16; });
-    h += '<line x1="' + x0 + '" y1="786" x2="' + (x0 + w) + '" y2="786" stroke="#d3dae3" stroke-width="1"/>' + T(x0, 802, 'Each line assumes no other work before that start day. Shifts in a row are at the usual shift length.', 9, false, 'start', '#566475') + T(x0, 815, 'Forecast of legal work and rest limits only. It is not a fitness-to-drive check and not a work diary record.', 9, false, 'start', '#566475');
+    h += '<line x1="' + x0 + '" y1="786" x2="' + (x0 + w) + '" y2="786" stroke="#d3dae3" stroke-width="1"/>' + T(x0, 802, 'Start times are for one full usual shift, with no other work before that start except work already in the diary.', 9, false, 'start', '#566475') + T(x0, 815, 'Forecast of legal work and rest limits only. It is not a fitness-to-drive check and not a work diary record.', 9, false, 'start', '#566475');
     return '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 595.28 841.89" role="img" aria-label="Driver availability"><rect width="595.28" height="841.89" fill="#ffffff"/><g font-family="Arial, Helvetica, sans-serif">' + h + '</g></svg>';
   }
   function sendSheet(pl) {
@@ -198,6 +271,8 @@
     m.innerHTML = '<div class="box" role="dialog" aria-modal="true" aria-label="Send availability"><div class="sheet-hd"><h2>Send availability</h2><button class="btn sm" data-close>Close</button></div><div class="sheet-bd"></div></div>';
     document.body.appendChild(m); var bd = m.querySelector('.sheet-bd'); m.querySelector('[data-close]').addEventListener('click', function () { m.remove(); });
     function paintSheet() {
+      var have = true; for (var q = 0; q < Math.min(DAYS, p.days + 2); q++) if (!pl.times[q]) have = false;
+      if (!have) { if (!bd.innerHTML) bd.innerHTML = '<p class="hint" id="rp-wait">Working out your start times…</p>'; return ensureTimes(pl, p.days, function () { if (document.body.contains(m)) paintSheet(); }); }
       var r = report(pl, p.days), text = reportText(r), enc = encodeURIComponent(text);
       bd.innerHTML = '<div class="kinds" id="rp-days">' + [3, 7, 14].map(function (d) { return '<button type="button" data-d="' + d + '" aria-pressed="' + (p.days === d) + '">' + (d === 3 ? 'Next 3 days' : d === 7 ? 'One week' : 'Two weeks') + '</button>'; }).join('') + '</div>'
         + '<div class="tools" style="margin-top:12px">' + (navigator.share ? '<button class="btn pri" id="rp-share">Share…</button>' : '') + '<a class="btn" href="https://wa.me/?text=' + enc + '" target="_blank" rel="noopener noreferrer">WhatsApp</a><a class="btn" href="sms:?&body=' + enc + '">Text message</a><button class="btn" id="rp-copy">Copy text</button><button class="btn" id="rp-pdf">PDF</button></div>'

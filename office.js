@@ -85,8 +85,9 @@
     var days = {}, D = WD.S.days;
     Object.keys(D).forEach(function (k) {
       var d = D[k], ev = d.ev || {}, ch = {};
-      Object.keys(ev).forEach(function (sl) { if (ev[sl] && (ev[sl].p || ev[sl].o)) ch[sl] = { slot: +sl, location: ev[sl].p || '', odometer: String(ev[sl].o || '').replace(/[,\s]/g, ''), vehicle: '' }; });
-      if (Object.keys(ch).length) days[k] = { date: k, revision: d.t || 0, vehicle: d.plate || WD.S.settings.plate || '', changes: ch };
+      var n = WD.dayNum(k);
+      Object.keys(ev).forEach(function (sl) { if (ev[sl] && (ev[sl].p || ev[sl].o)) ch[sl] = { slot: +sl, location: ev[sl].p || '', odometer: String(ev[sl].o || '').replace(/[,\s]/g, ''), vehicle: WD.plateAt ? WD.plateAt(n, +sl) : '', oldOdo: ev[sl].v ? String(ev[sl].vo || '').replace(/[,\s]/g, '') : '' }; });
+      if (Object.keys(ch).length) days[k] = { date: k, revision: d.t || 0, vehicle: (WD.startPlate ? WD.startPlate(n) : d.plate) || WD.S.settings.plate || '', changes: ch };
     });
     return days;
   }
@@ -151,7 +152,8 @@
     var loads = d.loads.filter(I.activeLoad), misc = d.misc.filter(I.activeMisc), lt = loads.reduce(function (s, r) { return s + n2(r.amount); }, 0), mt = misc.reduce(function (s, r) { return s + n2(r.amount); }, 0);
     var km = loads.reduce(function (s, r) { return s + (I.isCO(r.type) ? 0 : n2(r.km)); }, 0), sub = lt + mt, g = Number(d.gst) > 0 ? Number(d.gst) : 0, tax = Math.round(sub * g) / 100;
     var L = ['Hi,', '', 'Please find attached invoice ' + d.invoiceNo + ' for the period ' + dd(d.dateFrom) + ' to ' + dd(d.dateTo) + '.', ''];
-    if (loads.length) L.push('Loads: ' + loads.length + (km ? ' (' + km.toLocaleString('en-AU') + ' km)' : '') + ', ' + $(lt) + '.');
+    var seen = {}, nl = 0; loads.forEach(function (r) { var t = r.tripId || r.id || Math.random(); if (!seen[t]) { seen[t] = 1; nl++; } });
+    if (loads.length) L.push('Loads: ' + nl + (km ? ' (' + km.toLocaleString('en-AU') + ' km)' : '') + ', ' + $(lt) + '.');
     if (misc.length) L.push('Miscellaneous: ' + misc.length + (misc.length === 1 ? ' item' : ' items') + ', ' + $(mt) + '.');
     if (g) { L.push('Subtotal: ' + $(sub) + '.'); L.push('GST ' + g + '%: ' + $(tax) + '.'); L.push('Total including GST: ' + $(sub + tax) + '.'); } else L.push('Total: ' + $(sub) + '.');
     if (d.yellowDate) { L.push(''); L.push('Yellow pages submitted to ' + dd(d.yellowDate, true) + '.'); }
@@ -569,6 +571,20 @@
   function invPeriod(date, cfg) { var n = WD.dayNum(date), dow = new Date(n * 864e5).getUTCDay(), from = n - ((dow - cfg.start + 7) % 7), len = (cfg.end - cfg.start + 7) % 7, to = from + len; if (to < n) { from = n; to = n - ((dow - cfg.start + 7) % 7) + 7 + len; } return { from: WD.keyOf(from), to: WD.keyOf(to) }; }
   function draftFor(w, p, date) { return w.invoices.find(function (x) { return x.status === 'Draft' && x.dateFrom && x.dateTo && (x.dateTo === p.to || (x.dateFrom <= date && date <= x.dateTo)); }); }
   function placeKey(p) { return String(p || '').toLowerCase().trim().split(',')[0].trim(); }
+  function tripLegs(all, sKey, eKey) { // split a trip where the truck changes
+    var rows = all.filter(function (c) { return ordKey(c.key) >= ordKey(sKey) && ordKey(c.key) <= ordKey(eKey); }), legs = [], cur = null;
+    rows.forEach(function (c) {
+      var veh = c.vehicle || '';
+      if (!cur || veh !== cur.veh) {
+        if (cur && c.oldOdo) { cur.o2 = c.oldOdo; if (c.location) cur.loc2 = c.location; }
+        cur = { veh: veh, key1: c.key, date: c.date, loc1: c.location || '', o1: c.odometer || '', key2: c.key, loc2: c.location || '', o2: c.odometer || '', rows: [], first: c, prev: cur }; legs.push(cur);
+      } else { if (!cur.o1 && c.odometer) cur.o1 = c.odometer; if (!cur.loc1 && c.location) cur.loc1 = c.location; if (c.odometer) { cur.o2 = c.odometer; cur.key2 = c.key; } if (c.location) cur.loc2 = c.location; }
+      cur.rows.push(c);
+    });
+    legs.forEach(function (L) { L.km = L.o1 && L.o2 ? Number(L.o2) - Number(L.o1) : NaN; });
+    return legs;
+  }
+  function tripKm(legs) { var t = 0; legs.forEach(function (L) { if (L.km > 0) t += L.km; }); return t; }
   function tripAsk(endKey, manual) {
     return load().then(function () {
       attach(O); var I = APS.invoices, cfg = autoCfg(O); if (!manual && (!cfg.ask || !partOn('invoices'))) return;
@@ -578,7 +594,7 @@
       var end = all.find(function (c) { return c.key === endKey; });
       if (!end || !end.location || !end.odometer) { if (manual) toast('Add the place and odometer where you stopped work first.'); return; }
       if (used[endKey]) { if (manual) toast('That trip is already on an invoice.'); return; }
-      var cands = all.filter(function (c) { return ordKey(c.key) < ordKey(endKey) && ordKey(c.key) >= lastEnd && c.location && c.odometer && changeKind(c.date, c.slot) === 'start' && WD.dayNum(end.date) - WD.dayNum(c.date) <= 6 && Number(c.odometer) <= Number(end.odometer); });
+      var cands = all.filter(function (c) { return ordKey(c.key) < ordKey(endKey) && ordKey(c.key) >= lastEnd && c.location && c.odometer && changeKind(c.date, c.slot) === 'start' && WD.dayNum(end.date) - WD.dayNum(c.date) <= 6 && ((c.vehicle || '') !== (end.vehicle || '') || Number(c.odometer) <= Number(end.odometer)); });
       if (!cands.length) { if (manual || O.invoices.length) toast('To put this trip on your invoice, add the place and odometer where the trip started in the Diary.', 7000); return; }
       var st = O.invoiceSettings, code = function (p) { return I.cityFor(p, O.routeMap || {}); }, types = st.types.length ? st.types : ['BD'], rateOf = function (item) { return st.miscItemRates[item] || '50'; };
       var yn = [['0', 'No'], ['1', 'Yes · 1'], ['2', 'Yes · 2'], ['3', 'Yes · 3'], ['4', 'Yes · 4']];
@@ -592,7 +608,7 @@
         var g = function (id) { return bd.querySelector(id); }, startOf = function () { return cands.find(function (c) { return c.key === g('#ta-start').value; }) || cands[0]; };
         function sync(setFrom) {
           var s = startOf(), p = invPeriod(s.date, cfg); if (setFrom) g('#ta-from').value = code(s.location);
-          g('#ta-o1').textContent = s.odometer; g('#ta-km').textContent = (Number(end.odometer) - Number(s.odometer)).toLocaleString('en-AU') + ' km';
+          var lg = tripLegs(all, s.key, endKey); g('#ta-o1').textContent = s.odometer; g('#ta-km').textContent = (lg.length > 1 ? tripKm(lg) : Number(end.odometer) - Number(s.odometer)).toLocaleString('en-AU') + ' km' + (lg.length > 1 ? ' · ' + lg.length + ' trucks' : '');
           var has = draftFor(O, p, s.date);
           g('#ta-per').textContent = has ? 'Goes on your draft invoice ' + has.invoiceNo + ' (' + APS.displayDate(has.dateFrom) + ' to ' + APS.displayDate(has.dateTo) + ').' : 'A new invoice is started for ' + APS.displayDate(p.from) + ' to ' + APS.displayDate(p.to) + '.';
         }
@@ -602,21 +618,36 @@
           var s = startOf(), from = g('#ta-from').value.trim().toUpperCase(), to = g('#ta-to').value.trim().toUpperCase(), type = g('#ta-type').value, info = {};
           var extra = [['Pick-up', +g('#ta-pu').value, g('#ta-pur').value.trim()], ['Delivery', +g('#ta-de').value, g('#ta-der').value.trim()]];
           quiet(mutate(function (w) {
-            var row = I.tripLoad(withDays(w), s.key, endKey), c2 = autoCfg(w), p = invPeriod(row.loadDate, c2);
+            var legs = tripLegs(I.tripChoices(withDays(w), '0000-01-01', '9999-12-31'), s.key, endKey), rowsX = [], tnotes = [], row;
+            if (legs.length < 2) row = I.tripLoad(withDays(w), s.key, endKey);
+            else { // the truck changed: one line for each truck
+              legs.forEach(function (L, li) {
+                if (L.prev) tnotes.push('Truck change ' + APS.displayDate(L.date) + (L.loc1 ? ', ' + String(L.loc1).split(',')[0] : '') + ': ' + (L.prev.veh || 'old truck') + (L.prev.o2 ? ' at ' + L.prev.o2 + ' km' : '') + ' to ' + (L.veh || 'new truck') + (L.o1 ? ' at ' + L.o1 + ' km' : '') + '.');
+                if (!L.o1 || !L.o2) throw Error('Add the odometer of ' + (L.veh || 'each truck') + ' at the start and the end of its part of the trip.');
+                if (L.km < 0) throw Error('Check the odometer readings for ' + (L.veh || 'this truck') + '.');
+                if (L.km === 0) return;
+                rowsX.push(Object.assign(I.blankLoad(), { loadDate: L.date, from: I.cityFor(L.loc1, w.routeMap || {}), to: I.cityFor(L.loc2, w.routeMap || {}), odoStart: L.o1, odoFinish: L.o2, km: String(L.km), sourceId: (li === 0 ? s.key : L.key1) + '|' + (li === legs.length - 1 ? endKey : L.key2), sourceRevision: L.rows.map(function (r) { return r.key + '@' + r.revision; }).join('|'), tripId: s.key + '|' + endKey }));
+              });
+              if (!rowsX.length) throw Error('Add the odometer readings for this trip first.');
+              row = rowsX[rowsX.length - 1];
+            }
+            var c2 = autoCfg(w), p = invPeriod(rowsX.length ? rowsX[0].loadDate : row.loadDate, c2);
             if (w.invoices.some(function (x) { return x.loads.some(function (r) { return r.sourceId === row.sourceId; }); })) throw Error('This diary trip is already on an invoice.');
             w.routeMap = w.routeMap || {};
-            if (from) { if (from !== row.from) w.routeMap[placeKey(s.location)] = from; row.from = from; } if (to) { if (to !== row.to) w.routeMap[placeKey(end.location)] = to; row.to = to; }
+            var rowA = rowsX.length ? rowsX[0] : row;
+            if (from) { if (from !== rowA.from) w.routeMap[placeKey(s.location)] = from; rowA.from = from; } if (to) { if (to !== row.to) w.routeMap[placeKey(end.location)] = to; row.to = to; }
             [from, to].forEach(function (c) { if (c && c.length <= 4 && w.invoiceSettings.cities.indexOf(c) < 0) w.invoiceSettings.cities.push(c); });
-            row.type = type; row.rate = w.invoiceSettings.typeRates[type] || ''; if (I.isCO(type)) row.fixedAmount = row.rate;
-            try { Object.assign(row, I.calculateLoad(row)); } catch (e) { /* no rate yet: the row stays a draft */ }
-            var inv = draftFor(w, p, row.loadDate);
+            (rowsX.length ? rowsX : [row]).forEach(function (r, ri) { r.type = type; r.rate = w.invoiceSettings.typeRates[type] || ''; if (I.isCO(type)) r.fixedAmount = ri === 0 ? r.rate : '0'; // a fixed-price load is charged once
+              try { Object.assign(r, I.calculateLoad(r)); } catch (e) { /* no rate yet: the row stays a draft */ } });
+            var d0 = rowA.loadDate, inv = draftFor(w, p, d0);
             if (!inv) { inv = I.newInvoice(w); inv.gst = w.invoiceSettings.gst || ''; inv.dateFrom = p.from; inv.dateTo = p.to; inv.loads = []; w.invoices.push(inv); w.invoiceSettings.nextInvoiceNo++; info.fresh = true; }
-            if (inv.dateFrom > row.loadDate) inv.dateFrom = row.loadDate;
-            inv.loads = inv.loads.filter(I.activeLoad); inv.loads.push(row);
-            extra.forEach(function (x) { if (!(x[1] > 0)) return; var m = Object.assign(I.blankMisc(), { date: row.loadDate, item: x[0], quantity: String(x[1]), rate: x[2] }); try { Object.assign(m, I.calculateMisc(m)); } catch (e) {} inv.misc.push(m); if (x[2]) w.invoiceSettings.miscItemRates[x[0]] = x[2]; if (w.invoiceSettings.miscItems.indexOf(x[0]) < 0) w.invoiceSettings.miscItems.push(x[0]); });
+            if (inv.dateFrom > d0) inv.dateFrom = d0;
+            inv.loads = inv.loads.filter(I.activeLoad); (rowsX.length ? rowsX : [row]).forEach(function (r) { inv.loads.push(r); });
+            tnotes.forEach(function (t) { if (String(inv.notes || '').indexOf(t) < 0) inv.notes = (inv.notes ? String(inv.notes).replace(/\s+$/, '') + '\n' : '') + t; });
+            extra.forEach(function (x) { if (!(x[1] > 0)) return; var m = Object.assign(I.blankMisc(), { date: d0, item: x[0], quantity: String(x[1]), rate: x[2] }); try { Object.assign(m, I.calculateMisc(m)); } catch (e) {} inv.misc.push(m); if (x[2]) w.invoiceSettings.miscItemRates[x[0]] = x[2]; if (w.invoiceSettings.miscItems.indexOf(x[0]) < 0) w.invoiceSettings.miscItems.push(x[0]); });
             w.invoiceSettings.auto = Object.assign({}, w.invoiceSettings.auto, { type: type }); inv.updatedAt = new Date().toISOString();
-            info.no = inv.invoiceNo; info.id = inv.id; info.noRate = !row.rate; info.route = row.from + ' to ' + row.to; info.km = row.km;
-          })).then(function () { if (!info.id) return; close(); toast(info.route + ', ' + Number(info.km).toLocaleString('en-AU') + ' km, added to invoice ' + info.no + '.' + (info.noRate ? ' Set the rate for this load type on the invoice once. It is remembered.' : ''), 8000); if (current === 'invoices') draw('invoices'); });
+            info.no = inv.invoiceNo; info.id = inv.id; info.noRate = !row.rate; info.route = rowA.from + ' to ' + row.to; info.km = rowsX.length ? rowsX.reduce(function (t, r) { return t + Number(r.km); }, 0) : row.km; info.trucks = rowsX.length;
+          })).then(function () { if (!info.id) return; close(); toast(info.route + ', ' + Number(info.km).toLocaleString('en-AU') + ' km, added to invoice ' + info.no + (info.trucks > 1 ? ' as ' + info.trucks + ' lines, one for each truck' : '') + '.' + (info.noRate ? ' Set the rate for this load type on the invoice once. It is remembered.' : ''), 8000); if (current === 'invoices') draw('invoices'); });
         });
       });
     });
