@@ -4,7 +4,7 @@
   var ZONES = { ACT: 'Australia/Sydney', NSW: 'Australia/Sydney', VIC: 'Australia/Melbourne', QLD: 'Australia/Brisbane', SA: 'Australia/Adelaide', TAS: 'Australia/Hobart', NT: 'Australia/Darwin', WA: 'Australia/Perth' };
   var DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   var BLANK = new Array(D + 1).join('r');
-  var KEY = 'workdiary.v1', VERSION = '2.14.0';
+  var KEY = 'workdiary.v1', VERSION = '2.15.1';
   var HOSTED = !!(window.claude && window.claude.use); // true inside Claude, false on your own site
 
   /* ---------- state ---------- */
@@ -401,7 +401,7 @@
     return best >= 0 ? ev[best].v : startPlate(n);
   }
   function truckChanges(n) { var ev = (S.days[keyOf(n)] || {}).ev || {}; return Object.keys(ev).map(Number).filter(function (k) { return ev[k] && ev[k].v && isChange(n, k); }).sort(function (a, b) { return a - b; }); }
-  function truckDialog(n, slot, done) {
+  function truckDialog(n, slot, done, newAt) { // newAt: a change whose odometer is known to be the new truck's
     var s = getS(n), list = []; for (var i = 0; i < D; i++) if (isChange(n, i)) list.push(i);
     if (!list.length) return toast('Add your work for this day first. A truck change is saved at a work or rest change.', 7000);
     if (slot == null || list.indexOf(slot) < 0) { var nb = nowBase(), cut = n === nb.n ? nb.i : D; slot = list[0]; list.forEach(function (x) { if (x <= cut) slot = x; }); }
@@ -416,7 +416,7 @@
         var sl = +q('#tk-at').value, e = ((S.days[keyOf(n)] || {}).ev || {})[sl] || {}, old = plateAt(n, sl - 1);
         q('#tk-plate').value = e.v || ''; q('#tk-o').value = e.v ? e.o || '' : ''; q('#tk-rm').hidden = !e.v;
         var prev = lastOdoBefore(n, old, sl), lo = e.vo || '';
-        if (!e.v && e.o) { if (s[sl] === 'w' && !e.c && prev !== null && odoNum(e.o) !== prev) q('#tk-o').value = e.o; else lo = lo || e.o; } // a new reading typed at a start of work belongs to the new truck
+        if (!e.v && e.o) { if (sl === newAt || (s[sl] === 'w' && !e.c && prev !== null && odoNum(e.o) !== prev)) q('#tk-o').value = e.o; else lo = lo || e.o; } // a new reading typed at a start of work belongs to the new truck
         if (!lo && prev !== null) lo = String(prev);
         q('#tk-vo').value = lo; q('#tk-was').textContent = old ? 'Truck before this change: ' + old + '.' : 'No number plate is saved before this change. You can add your usual plate under More.';
       }
@@ -430,7 +430,7 @@
         if (vo) e.vo = vo; else delete e.vo;
         d.ev[sl] = e; d.t = Date.now(); dirty(n); addRego('truck', v); save(); fin(); toast('Truck changed to ' + v + ' at ' + clock(sl) + '.');
       });
-      q('#tk-rm').addEventListener('click', function () { var sl = +q('#tk-at').value, d = day(n); if (!d.ev || !d.ev[sl]) return; snapshot(); delete d.ev[sl].v; delete d.ev[sl].vo; d.t = Date.now(); dirty(n); save(); fin(); toast('Truck change removed.'); });
+      q('#tk-rm').addEventListener('click', function () { var sl = +q('#tk-at').value, d = day(n); if (!d.ev || !d.ev[sl]) return; snapshot(); if (d.ev[sl].vo) d.ev[sl].o = d.ev[sl].vo; delete d.ev[sl].v; delete d.ev[sl].vo; d.t = Date.now(); dirty(n); save(); fin(); toast('Truck change removed.' + (d.ev[sl].o ? ' Check the odometer at ' + clock(sl) + '.' : '')); });
     });
   }
   function carry(n) {
@@ -453,7 +453,7 @@
     carry(n); d = S.days[keyOf(n)] || d;
     var prev = getS(n - 1)[D - 1], rows = '', ev = d.ev || {};
     for (var i = 0; i < D; i++) { var before = i === 0 ? prev : s[i - 1]; if (s[i] !== before) { var e = ev[i] || {}; rows += '<tr><td class="num">' + clock(i) + '</td><td>' + (s[i] === 'w' ? 'Start work' : 'Start rest') + (e.v ? '<small class="trk">Truck ' + esc(e.v) + '</small>' : '') + '</td><td><button type="button" class="place' + (e.p ? '' : ' empty') + '" data-place="' + i + '" aria-label="Place at ' + clock(i) + '">' + (e.p ? esc(e.p) + (e.k || e.c ? '<small>' + esc(KINDS[e.k] || '') + (e.c ? (KINDS[e.k] ? ' · ' : '') + 'same as rest' : '') + '</small>' : '') : 'Choose place') + '</button></td><td><input data-ev="' + i + '" data-f="o" inputmode="numeric" pattern="[0-9]*" value="' + esc(e.o || '') + '" placeholder="Odometer" aria-label="Odometer at ' + clock(i) + '"></td></tr>'; } }
-    return '<div class="card"><div class="cardhead"><h3>Work and rest changes</h3>' + (rows ? '<button type="button" class="btn sm" id="tk-open">Change truck</button>' : '') + '</div>' + (rows ? '<div class="tw"><table><thead><tr><th class="num">Time</th><th>Change</th><th>Place</th><th>Odometer</th></tr></thead><tbody>' + rows + '</tbody></table></div>' : '<p class="hint">No changes on this day.</p>') + '</div>';
+    return '<div class="card"><div class="cardhead"><h3>Work and rest changes</h3>' + (rows ? '<button type="button" class="btn sm" id="tk-open">Change truck</button>' : '') + '</div>' + (rows ? '<div class="tw"><table class="chg"><thead><tr><th class="num">Time</th><th>Change</th><th>Place</th><th>Odometer</th></tr></thead><tbody>' + rows + '</tbody></table></div>' : '<p class="hint">No changes on this day.</p>') + '</div>';
   }
 
   function bindDiary(n, w, lnc, opt) {
@@ -527,7 +527,7 @@
     document.getElementById('plate').addEventListener('change', function (e) { day(n).plate = e.target.value.trim().toUpperCase(); day(n).t = Date.now(); dirty(n); save(); });
     document.getElementById('note').addEventListener('change', function (e) { day(n).note = e.target.value; day(n).t = Date.now(); dirty(n); save(); });
     main.querySelectorAll('button[data-place]').forEach(function (b) { b.addEventListener('click', function () { placeDialog(n, +b.dataset.place); }); });
-    on('tk-open', function () { var mt = {}; dayNotes(n, mt); truckDialog(n, mt.truckAt); });
+    on('tk-open', function () { var mt = {}; dayNotes(n, mt); truckDialog(n, mt.truckAt, null, mt.truckOdo); });
     main.querySelectorAll('input[data-ev]').forEach(function (inp) { inp.addEventListener('change', function () { var d = day(n); d.ev = d.ev || {}; d.ev[inp.dataset.ev] = d.ev[inp.dataset.ev] || {}; d.ev[inp.dataset.ev][inp.dataset.f] = inp.value.trim(); delete d.ev[inp.dataset.ev].c; d.t = Date.now(); dirty(n); save(); var bad = dayNotes(n).filter(function (x) { return /odometer (reading is lower|goes up)/i.test(x); })[0]; if (bad) toast(bad, 7000); }); });
   }
   function on(id, fn) { var e = document.getElementById(id); if (e) e.addEventListener('click', fn); }
@@ -778,8 +778,9 @@
       var e = ev[i] || {}, o = odoNum(e.o); if (!e.p) miss++; if (o === null) { missO++; continue; }
       var pl = plateAt(n, i); if (!by[pl]) by[pl] = { o: lastOdoBefore(n, pl), slot: -1 }; // each truck has its own odometer
       var last = by[pl].o, lastSlot = by[pl].slot;
-      if (last !== null && o < last) { back = true; if (meta && meta.truckAt == null) meta.truckAt = i; }
-      if (last !== null && lastSlot >= 0 && o > last) { var w = 0; for (var q = lastSlot; q < i; q++) if (s[q] === 'w') w++; var km = o - last; if (km > w * 27.5 + 10 && !jump) { jump = { km: Math.round(km), w: w, at: i }; if (meta && meta.truckAt == null) meta.truckAt = i; } } // more than 110 km/h of work time
+      var mark = function () { if (!meta || meta.truckAt != null) return; var j = i; for (var z = lastSlot + 1; z <= i; z++) if (isChange(n, z)) { j = z; break; } meta.truckAt = j; meta.truckOdo = i; };
+      if (last !== null && o < last) { back = true; mark(); }
+      if (last !== null && lastSlot >= 0 && o > last) { var w = 0; for (var q = lastSlot; q < i; q++) if (s[q] === 'w') w++; var km = o - last; if (km > w * 27.5 + 10 && !jump) { jump = { km: Math.round(km), w: w, at: i }; mark(); } } // more than 110 km/h of work time
       by[pl].o = o; by[pl].slot = i;
     }
     if (!hasWork(n)) return out;
@@ -839,7 +840,7 @@
     var openF = A.findings.filter(function (f) { return !f.warn && f.at >= off - 14 * D && f.at < T; });
     // things that need your attention
     var att = '', empties = emptyDays(nw.n), notes = [], noteDays = [];
-    var tfix = null; [0, 1, 2].forEach(function (b) { var dn = nw.n - b, mt = {}, L = (S.days[keyOf(dn)] || {}).skip ? [] : dayNotes(dn, mt); if (mt.truckAt != null && !tfix) tfix = dn + ':' + mt.truckAt; if (L.length) { noteDays.push(dn); L.forEach(function (x) { notes.push((b === 0 ? 'Today' : b === 1 ? 'Yesterday' : fmtDay(dn)) + ': ' + x); }); } });
+    var tfix = null; [0, 1, 2].forEach(function (b) { var dn = nw.n - b, mt = {}, L = (S.days[keyOf(dn)] || {}).skip ? [] : dayNotes(dn, mt); if (mt.truckAt != null && !tfix) tfix = dn + ':' + mt.truckAt + ':' + mt.truckOdo; if (L.length) { noteDays.push(dn); L.forEach(function (x) { notes.push((b === 0 ? 'Today' : b === 1 ? 'Yesterday' : fmtDay(dn)) + ': ' + x); }); } });
     if (empties.length) att += '<div class="attn"><b>' + empties.length + (empties.length === 1 ? ' day has' : ' days have') + ' no entry</b><span>' + empties.slice(-6).map(function (n) { return fmtDay(n); }).join(', ') + (empties.length > 6 ? ' and more' : '') + '. They are counted as rest. Were you resting?</span><div class="tools"><button class="btn sm pri" id="at-rest">Yes, all rest days</button><button class="btn sm" id="at-open">Open ' + fmtDay(empties[empties.length - 1]) + '</button></div></div>';
     if (notes.length) att += '<div class="attn"><b>Finish your record</b><ul class="todo">' + notes.slice(0, 6).map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + (notes.length > 6 ? '<li>and ' + (notes.length - 6) + ' more</li>' : '') + '</ul><div class="tools">' + noteDays.map(function (dn) { return '<button class="btn sm" data-fix="' + dn + '">Fix ' + (dn === nw.n ? 'today' : dn === nw.n - 1 ? 'yesterday' : fmtDay(dn)) + '</button>'; }).join('') + (tfix ? '<button class="btn sm" id="at-truck" data-t="' + tfix + '">Change truck</button>' : '') + '<button class="btn sm" id="at-skip">Skip</button></div></div>';
     var recDays = Object.keys(S.days).filter(function (k) { return S.days[k].s && S.days[k].s.indexOf('w') >= 0; }).length, since = S.settings.lastBackup || S.settings.firstUse || Date.now(), bdays = Math.floor((Date.now() - since) / 864e5);
@@ -871,7 +872,7 @@
     on('goplan', function () { location.hash = window.WDPlan ? '#plan' : '#fortnight'; });
     on('at-rest', function () { empties.forEach(function (n) { var d = day(n); d.c = 1; d.t = Date.now(); dirty(n); }); save(); renderNow(); toast('Marked as rest days.'); });
     on('at-open', function () { focus = empties[empties.length - 1]; location.hash = '#diary'; });
-    on('at-truck', function () { var t = document.getElementById('at-truck').dataset.t.split(':'); truckDialog(+t[0], +t[1], renderNow); });
+    on('at-truck', function () { var t = document.getElementById('at-truck').dataset.t.split(':'); truckDialog(+t[0], +t[1], renderNow, +t[2]); });
     on('at-skip', function () { noteDays.forEach(function (dn) { var d = day(dn); d.skip = 1; d.t = Date.now(); dirty(dn); }); save(); renderNow(); toast('Skipped. You can turn these reminders off under More.', 6000); });
     main.querySelectorAll('[data-fix]').forEach(function (b) { b.addEventListener('click', function () { focus = +b.dataset.fix; location.hash = '#diary'; setTimeout(function () { var t = main.querySelector('button[data-place]'); if (t) t.scrollIntoView({ block: 'center' }); }, 250); }); });
     on('at-backup', function () { location.hash = '#more'; });

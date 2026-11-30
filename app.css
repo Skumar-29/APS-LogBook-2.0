@@ -406,3 +406,26 @@ html,body{max-width:100%;overflow-x:hidden;overscroll-behavior:none}
 .bsi[open] summary i{transform:rotate(90deg)}
 .bsi .where{margin:0;padding:0 10px 10px}
 button.chip{font:600 13px var(--f-body);cursor:pointer;-webkit-appearance:none;appearance:none}
+
+/* 2.15.0 availability: overview / check a start */
+.kinds.two{grid-template-columns:repeat(2,minmax(0,1fr))}
+.kinds.two button{grid-column:span 1}
+.form.chk{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px}
+.ckans{margin-top:12px;border-left:5px solid var(--ok);background:var(--ok-bg,rgba(23,121,74,.12));border-radius:8px;padding:12px 14px;display:flex;flex-direction:column;gap:6px}
+.ckans.no{border-left-color:var(--bad);background:var(--bad-bg)}
+.ckans b{font-size:18px;line-height:1.25}
+.ckans mark{background:#ffe866;color:#131e2b;padding:2px 6px;border-radius:4px;font-weight:700;align-self:flex-start}
+.ckans span{font-size:14px;line-height:1.4}
+
+/* 2.15.1 the changes table fits a phone without scrolling sideways */
+@media (max-width:560px){
+.chg{table-layout:fixed}
+.chg th,.chg td{padding:7px 4px}
+.chg th:nth-child(1),.chg td:nth-child(1){width:54px}
+.chg th:nth-child(2),.chg td:nth-child(2){width:64px}
+.chg th:nth-child(4),.chg td:nth-child(4){width:92px}
+.chg .place{min-width:0}
+.chg td input{min-width:0}
+.chg th{font-size:11px;letter-spacing:.03em;overflow:hidden;text-overflow:ellipsis}
+}
+.chg td input::placeholder{font-size:13px}
