@@ -4,7 +4,7 @@
   var ZONES = { ACT: 'Australia/Sydney', NSW: 'Australia/Sydney', VIC: 'Australia/Melbourne', QLD: 'Australia/Brisbane', SA: 'Australia/Adelaide', TAS: 'Australia/Hobart', NT: 'Australia/Darwin', WA: 'Australia/Perth' };
   var DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   var BLANK = new Array(D + 1).join('r');
-  var KEY = 'workdiary.v1', VERSION = '2.13.0';
+  var KEY = 'workdiary.v1', VERSION = '2.14.0';
   var HOSTED = !!(window.claude && window.claude.use); // true inside Claude, false on your own site
 
   /* ---------- state ---------- */
@@ -1033,6 +1033,21 @@
   window.addEventListener('hashchange', route);
   setInterval(function () { applyTheme(); checkAlerts(); var ch = tickLive(); if (view === 'now' && !document.querySelector('.modal')) renderNow(); else if (ch && view === 'diary' && !document.querySelector('.modal')) renderDiary(); }, 60000);
   if (!S.settings.firstUse) { S.settings.firstUse = Date.now(); try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} }
+  // Opening the app always starts on Today. A phone can bring back the page that was open last time (for example More).
+  // Kept as they are: a reload, and the return from Google sign-in (its address carries the sign-in answer).
+  (function () {
+    try {
+      var nv = (performance.getEntriesByType('navigation')[0] || {}).type, h = location.hash || '';
+      if (!navigator.webdriver && nv !== 'reload' && nv !== 'back_forward' && h && h !== '#now' && !/[=&]/.test(h)) history.replaceState(null, '', location.pathname + location.search + '#now');
+    } catch (e) {}
+  })();
+  // Coming back to the app after 15 minutes or more away also shows Today, unless a box is open.
+  var awayAt = 0;
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden) { awayAt = Date.now(); return; }
+    var away = awayAt ? Date.now() - awayAt : 0; awayAt = 0;
+    if (away > 15 * 60000 && location.hash && location.hash !== '#now' && !/[=&]/.test(location.hash) && !document.querySelector('.modal')) location.hash = '#now';
+  });
   applyTheme(); tickLive(); route(); initSync();
   /* ---------- first open: sign-in page, then set-up page ---------- */
   function screenOver(html, cls) { var m = document.createElement('div'); m.className = 'welcome ' + (cls || ''); m.innerHTML = '<div class="winner">' + html + '</div>'; document.body.appendChild(m); return m; }

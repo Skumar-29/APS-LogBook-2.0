@@ -187,8 +187,35 @@
       if (!o) all = false; prev = x; prevOk = o;
     });
     if (cur) wins.push(cur);
+    // A long rest that is close to 24 hours, when a 24-hour rest is due anyway: do not suggest cutting it short.
+    // The start moves to the moment the rest reaches 24 hours. No rule is changed; the earlier time stays legal.
+    var rest24 = null, why24 = null;
+    wins = wins.filter(function (w) {
+      var rs = w[0]; while (rs > 0 && !c.W[rs - 1]) rs--;
+      var len = w[0] - rs, done = rs + D;
+      if (rs <= 0 || len >= D || len < 64) return true;
+      var due = restDue(pl, w[0]); if (!due) return true;
+      if (done <= w[1]) { w[0] = done; rest24 = done; all = false; var mm = /Only (\d+) of (\d+)/.exec(due.msg || ''); why24 = { r84: due.rule === 'r84', got: mm ? +mm[1] : null, want: mm ? +mm[2] : null, from: due.from, to: due.to, span: due.to - due.from, night: nightDue(pl, rs, done) }; return true; }
+      if (w[1] >= hi - 1) { all = false; return false; } // the rest is complete on the next day
+      return true;
+    });
+    var raw = all && !rest24;
     var whyUsual = ''; if (!wins.length) { whyUsual = memo[c.off + day * D + pl.u.start]; if (whyUsual === undefined) whyUsual = why; }
-    return { wins: wins, full: all, lo: lo, hi: hi, why: wins.length ? '' : whyUsual || why };
+    return { wins: wins, full: all, allOk: raw, rest24: rest24, why24: why24, lo: lo, hi: hi, why: wins.length ? '' : whyUsual || why || (pts.length ? '24-hour rest in progress' : '') };
+  }
+  // After a shift from t, would a 24-hour rest be needed before the same shift on the next day?
+  function restDue(pl, t) {
+    var c = pl.c, T = c.W.slice(); put(T, t, pl.u.tpl); if (t + D + pl.u.span < T.length) put(T, t + D, pl.u.tpl);
+    var k = keys(T, c); for (var x in k) if (!pl.base[x] && (k[x].rule === 'r84' || /24 continuous/.test(k[x].msg))) return k[x];
+    return null;
+  }
+  // Would working through the night inside this rest break a night rest rule? Then the rest is needed for that too.
+  function nightDue(pl, rs, done) {
+    var c = pl.c, T = c.W.slice(), any = false;
+    for (var k = Math.floor(rs / D) - 1; k <= Math.floor(done / D); k++) for (var t = Math.max(rs, c.T, k * D + 88); t < Math.min(done, k * D + 128); t++) { T[t] = 1; any = true; }
+    if (!any) return false;
+    var q = keys(T, c); for (var x in q) if (!pl.base[x] && /night rest/.test(q[x].msg)) return true;
+    return false;
   }
   function ensureTimes(pl, days, done) { // worked out day by day, so the screen never freezes
     var c = pl.c, need = Math.min(DAYS, days + 2), day = 0, open = false;
@@ -198,10 +225,10 @@
       while (day < need) {
         if (!pl.times[day]) {
           var lo = Math.max(c.T, c.off + day * D), hi = c.off + (day + 1) * D;
-          pl.times[day] = open ? { wins: [[lo, hi - 1]], full: true, lo: lo, hi: hi, why: '' } : dayTimes(pl, day);
+          pl.times[day] = open ? { wins: [[lo, hi - 1]], full: true, allOk: true, lo: lo, hi: hi, why: '' } : dayTimes(pl, day);
         }
         // every start on this day works and no later work is in the diary: with more rest, later days work too
-        if (pl.times[day].full && lastWork < c.off + day * D) open = true;
+        if (pl.times[day].allOk && lastWork < c.off + day * D) open = true;
         day++;
         if (Date.now() - t0 > 60 && day < need) return setTimeout(step, 0);
       }
@@ -217,24 +244,36 @@
     var c = pl.c, u = pl.u, p = P(), st = WD.S.settings, o = FM.OPTIONS[c.opt], first = null;
     var when = function (t) { return WD.fmtDay(c.n + Math.floor((t - c.off) / D)) + ' ' + WD.clock(t); };
     var nextFrom = function (d) { for (var k = d; k < DAYS; k++) { var T = pl.times[k]; if (!T) return null; if (T.wins.length) return T.wins[0][0]; } return null; };
+    var r24 = null, y24 = null, why = [];
     var rows = pl.avail.slice(0, days).map(function (a) {
       var d = WD.fmtDay(c.n + a.day), T = pl.times[a.day];
+      if (T && T.rest24 != null && r24 == null) { r24 = T.rest24; y24 = T.why24; }
       if (!T) return { day: d, n: a.n, text: a.n ? a.n + ' shift' + (a.n > 1 ? 's' : '') + ' in a row from ' + WD.clock(u.start) : 'Not available', work: a.n * u.work };
       if (!T.wins.length) { var nx = nextFrom(a.day + 1); return { day: d, n: 0, text: 'Not available' + (T.why && T.why !== 'time passed' ? ' (' + T.why + ')' : '') + (nx != null ? '. Next start ' + when(nx) : ''), work: 0 }; }
       if (first == null) first = T.wins[0][0];
       var us = a.at, usualOk = T.wins.some(function (w) { return us >= w[0] && us <= w[1]; }), from = usualOk ? us : T.wins[0][0];
       if (T.n == null) T.n = usualOk && a.n ? a.n : Math.max(1, inRow(pl, from));
-      return { day: d, n: T.n, text: 'Start ' + winText(pl, T) + ' · ' + (T.n >= MAXROW ? T.n + ' or more shifts' : T.n + ' shift' + (T.n > 1 ? 's' : '')) + (T.n > 1 ? ' in a row' : ''), work: T.n * u.work };
+      return { day: d, n: T.n, text: 'Start ' + winText(pl, T) + (T.rest24 != null ? ', 24h rest done' : '') + ' · ' + (T.n >= MAXROW ? T.n + ' or more shifts' : T.n + ' shift' + (T.n > 1 ? 's' : '')) + (T.n > 1 ? ' in a row' : ''), work: T.n * u.work };
     });
+    if (r24 != null && y24) { // the reason, in words an employer can check against the diary
+      var m84 = null; c.st.m.list.forEach(function (x) { if (x.id === 'r84') m84 = x; });
+      if (y24.r84) why.push(o.name + ' allows 84 hours of work between rests of 24 hours.' + (m84 ? ' ' + hm(m84.used) + ' are used.' : ''), 'A rest of 24 hours in a row is due before the next full shift can be followed by another.');
+      else if (y24.want) why.push(o.name + ' needs ' + y24.want + ' rest' + (y24.want > 1 ? 's' : '') + ' of 24 hours in a row in every ' + Math.round(y24.span / D) + ' days. ' + y24.got + ' taken so far.', 'The next one must be finished by ' + when(y24.to) + '.');
+      else why.push('A rest of 24 hours in a row must be finished by ' + when(y24.to) + '.');
+      why.push('The rest in progress reaches 24 hours at ' + when(r24) + ', so the start waits for it.');
+      if (y24.night) why.push('This rest also gives a night rest (7 hours between 10pm and 8am) that is still needed.');
+    }
     var plan = [], i = c.T, end = c.off + days * D; if (c.working) while (i < end && c.W[i]) i++;
     while (i < end && plan.length < 3) { if (c.W[i]) { var s0 = i; while (i < end && c.W[i]) i++; plan.push(when(s0) + ' to ' + WD.clock(i)); } else i++; }
     var trips = p.trips.map(function (t) { var fit = tripFit(pl, tripShifts(t, u)).filter(function (d) { return d < days; }); return { name: t.name, hours: hm(Math.ceil(t.hours * 4)), days: fit.map(function (d) { return WD.fmtDay(c.n + d).split(' ').slice(0, 2).join(' '); }) }; });
     return { name: st.name || 'Driver', option: o.name, base: st.base, made: WD.fmtDay(c.n, true) + ' ' + WD.clock(c.T - c.off), from: WD.fmtDay(c.n), to: WD.fmtDay(c.n + days - 1), shift: shiftText(u), rows: rows, trips: trips, limits: limits(c), days: days,
-      next: first != null ? (first <= c.T ? 'now' : when(first)) : (nextFrom(days) != null ? when(nextFrom(days)) : ''), planned: plan };
+      next: first != null ? (first <= c.T ? 'now' : when(first)) : (nextFrom(days) != null ? when(nextFrom(days)) : ''), planned: plan, rest24: r24 != null ? when(r24) : '', why: why, whyAt: r24 != null ? WD.clock(r24) : '' };
   }
   function reportText(r) {
     var L = ['DRIVER AVAILABILITY', r.name + ' · ' + r.option + ' · ' + r.base + ' time', r.from + ' to ' + r.to + ' (made ' + r.made + ')', 'Usual shift: ' + r.shift];
     if (r.next) L.push('Next start: ' + r.next);
+    if (r.why && r.why.length) L.push('Why ' + r.whyAt + ': ' + r.why.join(' '));
+    else if (r.rest24) L.push('24-hour rest complete: ' + r.rest24);
     if (r.planned && r.planned.length) L.push('Counts work already in the diary: ' + r.planned.join('; '));
     L.push('');
     r.rows.forEach(function (x) { L.push(x.day + ': ' + x.text); });
@@ -250,6 +289,8 @@
     h += R(0, 0, 595.28, 86, '#0f1a28') + T(x0, 40, 'DRIVER AVAILABILITY', 24, true, 'start', '#ffffff') + T(x0, 62, r.name + '  -  ' + r.option + '  -  ' + r.base + ' time', 12, false, 'start', '#c9d6e6') + T(x0 + w, 40, r.from + ' to ' + r.to, 13, true, 'end', '#ffffff') + T(x0 + w, 62, 'Made ' + r.made, 10, false, 'end', '#c9d6e6');
     y = 112; h += T(x0, y, 'USUAL SHIFT', 9, true, 'start', '#566475') + T(x0 + 90, y, r.shift, 12, true);
     if (r.next) { y += 18; h += T(x0, y, 'NEXT START', 9, true, 'start', '#566475') + T(x0 + 90, y, r.next, 12, true, 'start', '#17794a'); }
+    if (r.why && r.why.length) { y += 4; r.why.forEach(function (t, wi) { y += 14; h += (wi ? '' : T(x0, y, 'WHY ' + r.whyAt.toUpperCase(), 9, true, 'start', '#566475')) + T(x0 + 90, y, t, 10, false, 'start', '#33414f'); }); }
+    else if (r.rest24) { y += 16; h += T(x0, y, '24H REST', 9, true, 'start', '#566475') + T(x0 + 90, y, 'Complete ' + r.rest24 + '. Start times wait for it.', 10, false, 'start', '#566475'); }
     if (r.planned && r.planned.length) { y += 16; h += T(x0, y, 'IN DIARY', 9, true, 'start', '#566475') + T(x0 + 90, y, 'Counts work already planned: ' + r.planned.slice(0, 2).join('; '), 10, false, 'start', '#566475'); }
     y += 22; var rh = r.days > 7 ? 22 : 30, c1 = x0 + 10, c2 = x0 + 92, c3 = x0 + w - 10, fs = r.days > 7 ? 10 : 10.5;
     h += R(x0, y, w, 22, '#1b4fd0') + T(c1, y + 15, 'START DAY', 9, true, 'start', '#ffffff') + T(c2, y + 15, 'CAN START', 9, true, 'start', '#ffffff') + T(c3, y + 15, 'WORK HOURS', 9, true, 'end', '#ffffff'); y += 22;
