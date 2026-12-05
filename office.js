@@ -160,9 +160,11 @@
     L.push(''); L.push('Thank you,'); if (d.nameSg) L.push(d.nameSg); if (d.mobile) L.push('Mobile: ' + d.mobile);
     return { subject: 'Invoice ' + d.invoiceNo + ' · ' + dd(d.dateFrom) + ' to ' + dd(d.dateTo) + (d.nameSg ? ' · ' + d.nameSg : ''), text: L.join('\n') };
   }
-  function docPreview(name, pages, msg) {
-    sheet(name, '<div class="tools"><button class="btn" id="dp-zoom">Enlarge</button><button class="btn pri" id="dp-dl" disabled>Download PDF</button><button class="btn" id="dp-sh" disabled>Share PDF</button>' + (msg ? '<button class="btn" id="dp-msg">Copy message</button>' : '') + '</div>' + (msg ? '<details class="fold msgfold"><summary>Message that goes with it</summary><pre class="msgpre" id="dp-msgt"></pre></details>' : '') + '<div class="paper-scroll" id="dp-pages"><p>Preparing document…</p></div>', function (bd) {
+  function docPreview(name, pages, msg, nav) {
+    var navTo = null;
+    sheet(name, (nav ? '<div class="pagenav"><button class="btn" id="dp-prev" aria-label="Previous day">‹ Previous</button><b>' + esc(nav.label || '') + '</b><button class="btn" id="dp-next" aria-label="Next day">Next ›</button></div>' : '') + '<div class="tools"><button class="btn" id="dp-zoom">Enlarge</button><button class="btn pri" id="dp-dl" disabled>Download PDF</button><button class="btn" id="dp-sh" disabled>Share PDF</button>' + (msg ? '<button class="btn" id="dp-msg">Copy message</button>' : '') + '</div>' + (msg ? '<details class="fold msgfold"><summary>Message that goes with it</summary><pre class="msgpre" id="dp-msgt"></pre></details>' : '') + '<div class="paper-scroll" id="dp-pages"><p>Preparing document…</p></div>', function (bd) {
       var box = bd.querySelector('#dp-pages'), pdf = null, zoom = false;
+      if (nav) { var cl = arguments[1]; bd.querySelector('#dp-prev').addEventListener('click', function () { navTo = nav.prev; cl(); }); bd.querySelector('#dp-next').addEventListener('click', function () { navTo = nav.next; cl(); }); arguments[2](function () { if (navTo) setTimeout(navTo, 0); else if (nav.closed) nav.closed(); }); }
       APS.preparePdfPages(pages).then(function (prep) {
         box.innerHTML = prep.map(function (p) { return '<div class="paper">' + p + '</div>'; }).join('');
         return APS.createPdf(prep, name);
@@ -585,6 +587,17 @@
     return legs;
   }
   function tripKm(legs) { var t = 0; legs.forEach(function (L) { if (L.km > 0) t += L.km; }); return t; }
+  // The start of work after the last long rest (7 hours or more) before the end of a trip: the usual start of a trip
+  function shiftStartKey(endDate, endSlot) {
+    var n0 = WD.dayNum(endDate), blank = null, sOf = function (n) { var d = WD.S.days[WD.keyOf(n)]; return (d && d.s) || blank || (blank = new Array(97).join('r')); };
+    var at = function (abs) { var n = n0 + Math.floor(abs / 96), i = ((abs % 96) + 96) % 96; return sOf(n)[i] === 'w'; };
+    for (var p = endSlot - 1; p > endSlot - 6 * 96; p--) {
+      if (!at(p) || at(p - 1)) continue;
+      var r = 0; while (r < 28 && !at(p - 1 - r)) r++;
+      if (r >= 28) return WD.keyOf(n0 + Math.floor(p / 96)) + ':' + (((p % 96) + 96) % 96);
+    }
+    return '';
+  }
   function tripAsk(endKey, manual) {
     return load().then(function () {
       attach(O); var I = APS.invoices, cfg = autoCfg(O); if (!manual && (!cfg.ask || !partOn('invoices'))) return;
@@ -596,26 +609,30 @@
       if (used[endKey]) { if (manual) toast('That trip is already on an invoice.'); return; }
       var cands = all.filter(function (c) { return ordKey(c.key) < ordKey(endKey) && ordKey(c.key) >= lastEnd && c.location && c.odometer && changeKind(c.date, c.slot) === 'start' && WD.dayNum(end.date) - WD.dayNum(c.date) <= 6 && ((c.vehicle || '') !== (end.vehicle || '') || Number(c.odometer) <= Number(end.odometer)); });
       if (!cands.length) { if (manual || O.invoices.length) toast('To put this trip on your invoice, add the place and odometer where the trip started in the Diary.', 7000); return; }
+      var ssk = shiftStartKey(end.date, end.slot), def = cands[0]; // start the list at this shift, not at the oldest change
+      if (ssk) { var same = cands.filter(function (c) { return c.key === ssk; })[0], aft = cands.filter(function (c) { return ordKey(c.key) >= ordKey(ssk); })[0]; def = same || aft || cands[cands.length - 1]; }
       var st = O.invoiceSettings, code = function (p) { return I.cityFor(p, O.routeMap || {}); }, types = st.types.length ? st.types : ['BD'], rateOf = function (item) { return st.miscItemRates[item] || '50'; };
       var yn = [['0', 'No'], ['1', 'Yes · 1'], ['2', 'Yes · 2'], ['3', 'Yes · 3'], ['4', 'Yes · 4']];
       sheet('Trip finished?', '<p class="hint">If your trip ends here, the app puts it on your invoice with the places and odometers from your diary. You can still change anything on the invoice.</p>'
-        + '<div class="form" style="grid-template-columns:1fr">' + fld('ta-start', 'The trip started at', cands[0].key, { options: cands.map(function (c) { return [c.key, APS.displayDate(c.date) + ' ' + WD.clock(c.slot) + ' · ' + c.location + ' · ' + c.odometer]; }) }) + '</div>'
+        + '<div class="form" style="grid-template-columns:1fr">' + fld('ta-start', 'The trip started at', def.key, { options: cands.map(function (c) { return [c.key, APS.displayDate(c.date) + ' ' + WD.clock(c.slot) + ' · ' + c.location + ' · ' + c.odometer]; }) }) + '</div>'
         + '<div class="form tripform" style="margin-top:12px">' + fld('ta-from', 'From', '', { list: 'ta-cities' }) + fld('ta-to', 'To', code(end.location), { list: 'ta-cities' }) + '</div><datalist id="ta-cities">' + st.cities.map(function (c) { return '<option value="' + esc(c) + '">'; }).join('') + '</datalist>'
-        + '<div class="tripstats" style="margin-top:12px"><div><small>Start odometer</small><b id="ta-o1"></b></div><div><small>Finish odometer</small><b>' + esc(end.odometer) + '</b></div><div><small>Distance</small><b id="ta-km"></b></div></div>'
+        + '<div class="tripstats" style="margin-top:12px"><label><small>Start odometer</small><input id="ta-o1" inputmode="numeric" pattern="[0-9]*" autocomplete="off"></label><label><small>Finish odometer</small><input id="ta-o2" inputmode="numeric" pattern="[0-9]*" autocomplete="off" value="' + esc(end.odometer) + '"></label><div><small>Distance</small><b id="ta-km"></b></div></div><p class="hint" style="margin-top:6px">Tap an odometer to change it. The diary is not changed.</p>'
         + '<div class="form tripform" style="margin-top:12px">' + fld('ta-type', 'Load type', types.indexOf(cfg.type) >= 0 ? cfg.type : types[0], { options: types }) + '<span></span>'
         + fld('ta-pu', 'Pick-up on this trip?', '0', { options: yn }) + fld('ta-pur', 'Pick-up rate $', rateOf('Pick-up'), { type: 'number' }) + fld('ta-de', 'Delivery on this trip?', '0', { options: yn }) + fld('ta-der', 'Delivery rate $', rateOf('Delivery'), { type: 'number' }) + '</div>'
         + '<p class="note" id="ta-per" style="margin-top:12px;border-color:var(--work);color:var(--ink)"></p><div class="tools" style="margin-top:12px"><button class="btn pri" id="ta-ok">Add to my invoice</button><button class="btn" id="ta-no">Trip not finished yet</button></div>', function (bd, close) {
         var g = function (id) { return bd.querySelector(id); }, startOf = function () { return cands.find(function (c) { return c.key === g('#ta-start').value; }) || cands[0]; };
         function sync(setFrom) {
           var s = startOf(), p = invPeriod(s.date, cfg); if (setFrom) g('#ta-from').value = code(s.location);
-          var lg = tripLegs(all, s.key, endKey); g('#ta-o1').textContent = s.odometer; g('#ta-km').textContent = (lg.length > 1 ? tripKm(lg) : Number(end.odometer) - Number(s.odometer)).toLocaleString('en-AU') + ' km' + (lg.length > 1 ? ' · ' + lg.length + ' trucks' : '');
+          var lg = tripLegs(all, s.key, endKey); if (setFrom) g('#ta-o1').value = s.odometer;
+          var o1 = Number(g('#ta-o1').value), o2 = Number(g('#ta-o2').value), km = (lg.length > 1 ? tripKm(lg) : Number(end.odometer) - Number(s.odometer)) + (Number(s.odometer) - o1) + (o2 - Number(end.odometer));
+          g('#ta-km').textContent = (g('#ta-o1').value && g('#ta-o2').value && km > 0 ? km.toLocaleString('en-AU') + ' km' : 'Check odometers') + (lg.length > 1 ? ' · ' + lg.length + ' trucks' : '');
           var has = draftFor(O, p, s.date);
           g('#ta-per').textContent = has ? 'Goes on your draft invoice ' + has.invoiceNo + ' (' + APS.displayDate(has.dateFrom) + ' to ' + APS.displayDate(has.dateTo) + ').' : 'A new invoice is started for ' + APS.displayDate(p.from) + ' to ' + APS.displayDate(p.to) + '.';
         }
-        g('#ta-start').addEventListener('change', function () { sync(true); }); sync(true);
+        g('#ta-start').addEventListener('change', function () { sync(true); }); g('#ta-o1').addEventListener('input', function () { sync(false); }); g('#ta-o2').addEventListener('input', function () { sync(false); }); sync(true);
         g('#ta-no').addEventListener('click', close);
         g('#ta-ok').addEventListener('click', function () {
-          var s = startOf(), from = g('#ta-from').value.trim().toUpperCase(), to = g('#ta-to').value.trim().toUpperCase(), type = g('#ta-type').value, info = {};
+          var s = startOf(), from = g('#ta-from').value.trim().toUpperCase(), to = g('#ta-to').value.trim().toUpperCase(), type = g('#ta-type').value, info = {}, o1v = g('#ta-o1').value.replace(/[,\s]/g, ''), o2v = g('#ta-o2').value.replace(/[,\s]/g, '');
           var extra = [['Pick-up', +g('#ta-pu').value, g('#ta-pur').value.trim()], ['Delivery', +g('#ta-de').value, g('#ta-der').value.trim()]];
           quiet(mutate(function (w) {
             var legs = tripLegs(I.tripChoices(withDays(w), '0000-01-01', '9999-12-31'), s.key, endKey), rowsX = [], tnotes = [], row;
@@ -631,6 +648,10 @@
               if (!rowsX.length) throw Error('Add the odometer readings for this trip first.');
               row = rowsX[rowsX.length - 1];
             }
+            var fo = rowsX.length ? rowsX[0] : row; // odometers changed by hand on the sheet
+            if (o1v && o1v !== String(fo.odoStart)) { fo.odoStart = o1v; fo.km = String(Number(fo.odoFinish) - Number(o1v)); }
+            if (o2v && o2v !== String(row.odoFinish)) { row.odoFinish = o2v; row.km = String(Number(o2v) - Number(row.odoStart)); }
+            if (!(Number(fo.km) > 0) || !(Number(row.km) > 0)) throw Error('Check the odometers: the finish must be higher than the start.');
             var c2 = autoCfg(w), p = invPeriod(rowsX.length ? rowsX[0].loadDate : row.loadDate, c2);
             if (w.invoices.some(function (x) { return x.loads.some(function (r) { return r.sourceId === row.sourceId; }); })) throw Error('This diary trip is already on an invoice.');
             w.routeMap = w.routeMap || {};
@@ -686,7 +707,7 @@
       });
     },
     fileGet: fileGet, filePut: filePut, busy: function () { return !!document.querySelector('.sheetm'); },
-    core: function () { return load().then(function () { return APS; }); }, preview: function (name, pages) { return load().then(function () { docPreview(name, pages); }); }, download: download, shareFile: shareFile,
+    core: function () { return load().then(function () { return APS; }); }, preview: function (name, pages, nav) { return load().then(function () { docPreview(name, pages, null, nav); }); }, download: download, shareFile: shareFile,
     counts: function () { return O ? { invoices: O.invoices.length, forms: O.forms.length, notes: O.notes.length, documents: O.documents.length } : null; }
   };
   if (window.WDOffice.views.indexOf((location.hash || '').slice(1)) >= 0) window.dispatchEvent(new Event('hashchange')); else WD.render();

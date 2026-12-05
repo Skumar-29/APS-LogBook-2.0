@@ -4,7 +4,7 @@
   var ZONES = { ACT: 'Australia/Sydney', NSW: 'Australia/Sydney', VIC: 'Australia/Melbourne', QLD: 'Australia/Brisbane', SA: 'Australia/Adelaide', TAS: 'Australia/Hobart', NT: 'Australia/Darwin', WA: 'Australia/Perth' };
   var DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   var BLANK = new Array(D + 1).join('r');
-  var KEY = 'workdiary.v1', VERSION = '2.15.1';
+  var KEY = 'workdiary.v1', VERSION = '2.19.0';
   var HOSTED = !!(window.claude && window.claude.use); // true inside Claude, false on your own site
 
   /* ---------- state ---------- */
@@ -433,6 +433,41 @@
       q('#tk-rm').addEventListener('click', function () { var sl = +q('#tk-at').value, d = day(n); if (!d.ev || !d.ev[sl]) return; snapshot(); if (d.ev[sl].vo) d.ev[sl].o = d.ev[sl].vo; delete d.ev[sl].v; delete d.ev[sl].vo; d.t = Date.now(); dirty(n); save(); fin(); toast('Truck change removed.' + (d.ev[sl].o ? ' Check the odometer at ' + clock(sl) + '.' : '')); });
     });
   }
+  /* ---------- a change that is corrected to another time keeps its place and odometer ---------- */
+  function changeList(n) { // work and rest changes from the day before n to two days after, as slots counted from day n
+    var L = []; for (var d = n - 1; d <= n + 2; d++) { var st = getS(d); for (var i = 0; i < D; i++) if (isChange(d, i)) L.push({ abs: (d - n) * D + i, d: d, i: i, w: st[i] === 'w' }); }
+    return L;
+  }
+  function stateStr(n) { return getS(n - 1) + getS(n) + getS(n + 1) + getS(n + 2); } // index = slot from day n, plus one day
+  var freshCh = {}; // changes made by block edits in the last two minutes: 'day:slot:kind' -> time
+  function followChanges(n, before, was) {
+    var after = changeList(n), isAfter = {}, wasB = {}, moved = [], used = {}, now = stateStr(n), T = Date.now(), fk = function (c) { return c.d + ':' + c.i + ':' + c.w; };
+    after.forEach(function (c) { isAfter[c.abs] = c; }); before.forEach(function (c) { wasB[c.abs + ':' + c.w] = 1; });
+    after.forEach(function (c) { if (!wasB[c.abs + ':' + c.w]) freshCh[fk(c)] = T; });
+    var evOf = function (c) { return ((S.days[keyOf(c.d)] || {}).ev || {})[c.i]; }, own = function (e) { return e && (e.p || e.o || e.v) && (!e.c || e.v); };
+    before.forEach(function (o) {
+      var e = evOf(o); if (!own(e)) return;                                   // nothing typed at this change
+      if (isAfter[o.abs] && isAfter[o.abs].w === o.w) return;                 // the change is still where it was
+      var best = null;
+      after.forEach(function (c) {
+        if (c.w !== o.w || c.abs === o.abs || used[c.abs] || own(evOf(c))) return; // same kind, and with no details of its own
+        if (!(T - (freshCh[fk(c)] || 0) < 120000)) return; // only a change you have just made, not one that was already in the diary
+        // it is the same change only if the work (or rest) it starts is the same one: made longer at the front, or cut shorter at the front
+        var src = c.abs < o.abs ? now : was, lo = Math.min(c.abs, o.abs), hi = Math.max(c.abs, o.abs), ch = o.w ? 'w' : 'r', same = true;
+        for (var x = lo; x <= hi && same; x++) if (src[x + D] !== ch) same = false;
+        if (same && (!best || Math.abs(c.abs - o.abs) < Math.abs(best.abs - o.abs))) best = c;
+      });
+      if (!best) return;
+      used[best.abs] = 1; var ne = Object.assign({}, e); delete ne.c;
+      var dn = day(best.d); dn.ev = dn.ev || {}; dn.ev[best.i] = ne; dn.t = Date.now(); dirty(best.d);
+      var od = day(o.d); delete od.ev[o.i]; od.t = Date.now(); dirty(o.d);
+      moved.push((e.p && e.o ? 'Place and odometer' : e.p ? 'Place' : e.o ? 'Odometer' : 'Truck change') + ' moved to ' + clock(best.i) + (best.d !== o.d ? ' ' + fmtDay(best.d) : '') + '.');
+    });
+    return moved.join(' ');
+  }
+  function editBlocks(n, fn) { // every block edit on the Diary page goes through here
+    var before = changeList(n), was = stateStr(n); snapshot(); fn(); var msg = followChanges(n, before, was); save(); renderDiary(); if (msg) toast(msg, 6000);
+  }
   function carry(n) {
     var s = getS(n), d = S.days[keyOf(n)], changed = false; if (!d) return false;
     for (var i = 0; i < D; i++) {
@@ -472,8 +507,8 @@
     function begin(i, pid) { sel = { start: i, end: i, add: s0[i] !== 'w', pid: pid, moved: false }; lastPaint = [-1, -1]; try { sheet.setPointerCapture(pid); } catch (e) {} preview(); }
     function commit() {
       var a = Math.min(sel.start, sel.end), b = Math.max(sel.start, sel.end) + 1, add = sel.add; sel = null;
-      if (add) { renderDiary(); return coachGate(n, a, b, function (st) { snapshot(); setRange(n, st, b, 'w'); save(); renderDiary(); }); }
-      snapshot(); setRange(n, a, b, 'r'); save(); renderDiary();
+      if (add) { renderDiary(); return coachGate(n, a, b, function (st) { editBlocks(n, function () { setRange(n, st, b, 'w'); }); }); }
+      editBlocks(n, function () { setRange(n, a, b, 'r'); });
     }
     function cancel() { clearTimeout(holdT); pend = null; if (sel) { sel = null; renderDiary(); } }
     sheet.addEventListener('pointerdown', function (e) {
@@ -504,7 +539,7 @@
     sheet.addEventListener('keydown', function (e) {
       var b = e.target.closest('.b'); if (!b) return; var i = +b.dataset.i, cols = 24, j = i;
       if (e.key === 'ArrowRight') j = i + 1; else if (e.key === 'ArrowLeft') j = i - 1; else if (e.key === 'ArrowDown') j = i + cols; else if (e.key === 'ArrowUp') j = i - cols;
-      else if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); snapshot(); setRange(n, i, i + 1, s0[i] === 'w' ? 'r' : 'w'); save(); renderDiary(); var nb = main.querySelector('.b[data-i="' + i + '"]'); if (nb) nb.focus(); return; }
+      else if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); editBlocks(n, function () { setRange(n, i, i + 1, s0[i] === 'w' ? 'r' : 'w'); }); var nb = main.querySelector('.b[data-i="' + i + '"]'); if (nb) nb.focus(); return; }
       else return;
       e.preventDefault(); if (j >= 0 && j < D) { var t = sheet.querySelector('.b[data-i="' + j + '"]'); b.tabIndex = -1; t.tabIndex = 0; t.focus(); }
     });
@@ -522,7 +557,7 @@
     on('copyprev', function () { snapshot(); var d = day(n); d.s = getS(n - 1); d.t = Date.now(); dirty(n); save(); renderDiary(); });
     on('addshift', function () { shiftDialog(n); });
     on('sendpages', function () { pagesDialog(n); });
-    on('bookview', function () { window.WDOffice.core().then(function (APS) { return window.WDOffice.preview('Diary-' + keyOf(n), [pageSvg(APS, n)]); }).catch(function (e) { toast((e && e.message) || 'The page could not be made.'); }); });
+    on('bookview', function () { bookPage(n); });
     [['chk', 'value'], ['co', 'value'], ['colic', 'value'], ['fit', 'checked']].forEach(function (x) { var el = document.getElementById('d-' + x[0]); if (el) el.addEventListener('change', function () { day(n)[x[0]] = x[1] === 'checked' ? el.checked : el.value.trim(); day(n).t = Date.now(); dirty(n); save(); }); });
     document.getElementById('plate').addEventListener('change', function (e) { day(n).plate = e.target.value.trim().toUpperCase(); day(n).t = Date.now(); dirty(n); save(); });
     document.getElementById('note').addEventListener('change', function (e) { day(n).note = e.target.value; day(n).t = Date.now(); dirty(n); save(); });
@@ -550,11 +585,41 @@
   function locate() { return new Promise(function (res, rej) { if (!navigator.geolocation) return rej({ code: 0 }); navigator.geolocation.getCurrentPosition(function (p) { res(p.coords); }, rej, { enableHighAccuracy: true, timeout: 20000, maximumAge: 60000 }); }); }
   function distKm(a, b, c, d) { var R = 6371, x = (c - a) * Math.PI / 180, y = (d - b) * Math.PI / 180, h = Math.sin(x / 2) * Math.sin(x / 2) + Math.cos(a * Math.PI / 180) * Math.cos(c * Math.PI / 180) * Math.sin(y / 2) * Math.sin(y / 2); return 2 * R * Math.asin(Math.sqrt(h)); }
   function getJSON(url, opt) { var ctl = new AbortController(), t = setTimeout(function () { ctl.abort(); }, 15000); return fetch(url, Object.assign({ signal: ctl.signal }, opt || {})).then(function (r) { clearTimeout(t); if (!r.ok) throw 0; return r.json(); }); }
-  function nearby(lat, lon) { // suburb from Nominatim, rest areas / service centres / fuel from Overpass (OpenStreetMap)
-    var rev = getJSON('https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=14&addressdetails=1&accept-language=en&lat=' + lat + '&lon=' + lon).then(function (j) {
-      var a = j.address || {}, name = a.suburb || a.town || a.village || a.hamlet || a.city_district || a.city || a.locality || a.municipality;
-      return name ? { p: name, k: 'town', dist: 0, st: STATES[a.state] || '', road: a.road || '' } : null;
-    }).catch(function () { return null; });
+  // The exact named stop at a spot (fuel station, rest area, truck stop, roadhouse), from one OpenStreetMap answer.
+  // The place type decides. Words in the name count only when they are clear truck-stop words, so "Forrest Street" is not a rest area.
+  function exactStop(j) {
+    if (!j) return null;
+    var type = String(j.type || '').toLowerCase(), cls = String(j.class || '').toLowerCase(), x = j.extratags || {}, name = String(j.name || '').trim();
+    var fuel = type === 'fuel', rest = type === 'rest_area', serv = type === 'services' && cls === 'highway';
+    var bare = false; if (!name && fuel) { name = String(x.brand || x.operator || '').trim(); bare = true; } // a brand alone is not a place name: the suburb is added later
+    if (!name) return null;
+    var words = /\b(road ?house|truck ?stop|truck parking|rest area|parking bay|service centre|travel centre)\b/i.test(name);
+    if (!(fuel || rest || serv || (type === 'parking' && words) || ((cls === 'amenity' || cls === 'highway' || cls === 'tourism' || cls === 'shop') && words))) return null;
+    var k = rest ? 'rest' : serv ? 'stop' : fuel ? (/truck|road ?house/i.test(name) || x.hgv === 'yes' || x.hgv === 'designated' ? 'stop' : 'fuel') : guessKind(name);
+    return { p: k === 'rest' ? placeLabel(name, 'rest') : name, k: k, dist: 0, here: true, bare: bare };
+  }
+  // Suburb first, then town, then the road with its region: the name to use when there is no named stop
+  function areaName(j) {
+    var a = (j && j.address) || {}, st = STATES[a.state] || '';
+    var sub = a.suburb || a.city_district || a.neighbourhood, town = a.town || a.city || a.village || a.hamlet || a.locality || a.municipality;
+    var road = a.road || a.highway || '', nr = String(a.county || a.region || a.state_district || a.state || '').replace(/\s+(Shire|City|Regional|Rural City|District|Municipal)?\s*Council$/i, '');
+    var name = sub || town || (road && nr ? road + ' near ' + nr : road || '');
+    return name ? { p: name, k: 'town', dist: 0, st: st, road: a.road || '' } : null;
+  }
+  function backupArea(j) { // BigDataCloud: suburb or town only. It has no fuel station or rest area names.
+    if (!j) return null;
+    var inf = (j.localityInfo && Array.isArray(j.localityInfo.informative)) ? j.localityInfo.informative : [];
+    var u = inf.filter(function (x) { return x && x.name && /suburb|locality|town|village|city/i.test(String(x.description || '')); })[0];
+    var name = (u && u.name) || j.locality || j.city || '';
+    return name ? { p: name, k: 'town', dist: 0, st: STATES[j.principalSubdivision] || '', road: '' } : null;
+  }
+  var AT_REST = 0.3, AT_FUEL = 0.15; // km: how close counts as being at a rest area or truck stop, and at a fuel station
+  function nearby(lat, lon) { // exact spot and suburb from Nominatim (backup: BigDataCloud), stops around from Overpass (all OpenStreetMap data)
+    var rev = getJSON('https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&addressdetails=1&extratags=1&namedetails=1&accept-language=en&lat=' + lat + '&lon=' + lon)
+      .then(function (j) { var t = areaName(j); if (!t) throw 0; return { town: t, exact: exactStop(j) }; })
+      .catch(function () { // the device's own position, asked for by the driver: what this free service is for
+        return getJSON('https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=' + encodeURIComponent(lat) + '&longitude=' + encodeURIComponent(lon) + '&localityLanguage=en').then(function (j) { var t = backupArea(j); return t ? { town: t, exact: null } : null; }).catch(function () { return null; });
+      });
     var q = '[out:json][timeout:12];(nwr(around:30000,' + lat + ',' + lon + ')[highway~"^(rest_area|services)$"];nwr(around:10000,' + lat + ',' + lon + ')[amenity=fuel];);out center tags 90;';
     var poi = getJSON('https://overpass-api.de/api/interpreter', { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' } }).then(function (j) {
       return (j.elements || []).map(function (e) {
@@ -564,16 +629,21 @@
       }).filter(Boolean);
     }).catch(function () { return null; });
     return Promise.all([rev, poi]).then(function (r) {
-      var town = r[0], pois = r[1], items = [], seen = {};
+      var town = r[0] && r[0].town, exact = r[0] && r[0].exact, pois = r[1], items = [], seen = {};
       if (!town && !pois) throw { net: true };
+      (pois || []).sort(function (x, y) { return x.dist - y.dist; });
+      // you are AT a stop when the spot itself is one, or a named one is very close
+      var hit = exact || null;
+      if (!hit) (pois || []).some(function (x) { if (x.name && x.dist <= (x.k === 'fuel' ? AT_FUEL : AT_REST)) { hit = x; return true; } return false; });
+      if (exact) { if (exact.bare && town) exact.p += ', ' + town.p; items.push(exact); seen[exact.p.toLowerCase()] = 1; }
       if (town) items.push(town);
-      (pois || []).sort(function (x, y) { return x.dist - y.dist; }).forEach(function (x) {
+      (pois || []).forEach(function (x) {
         var label = x.name;
         if (label && x.sub && label.toLowerCase().indexOf(x.sub.toLowerCase()) < 0) label += ', ' + x.sub;
         if (!label) { if (!town) return; label = (x.k === 'rest' ? 'Rest area' : x.k === 'stop' ? 'Truck stop' : 'Fuel station') + ' near ' + town.p; }
         if (x.k === 'rest') label = placeLabel(label, 'rest');
         var key = label.toLowerCase(); if (seen[key]) return; seen[key] = 1;
-        items.push({ p: label, k: x.k, dist: x.dist });
+        var it = { p: label, k: x.k, dist: x.dist }; if (x === hit) { it.here = true; items.unshift(it); } else items.push(it);
       });
       return { items: items.slice(0, 16), partial: !town || !pois };
     });
@@ -597,7 +667,7 @@
       var q = box.querySelector('#pk-q'), list = box.querySelector('#pk-l'), near = nearCache && Date.now() - nearCache.t < 180000 ? nearCache.items : null, gps = box.querySelector('#pk-gps'), stat = box.querySelector('#pk-s'), saveB = box.querySelector('#pk-save');
       var sel = cur.p ? { p: cur.p, k: cur.k || guessKind(cur.p) } : null, typed = false; // sel = the place the Save button will record
       function choose(x) { sel = { p: x.p, k: x.k }; q.value = x.p; typed = false; draw(); }
-      function useNear(first) { var town = near && near.filter(function (x) { return x.k === 'town'; })[0]; if (first && (town || (near && near[0])) && !typed && !cur.p) choose(town || near[0]); else draw(); }
+      function useNear(first) { var here = near && near.filter(function (x) { return x.here; })[0], town = near && near.filter(function (x) { return x.k === 'town'; })[0], top = here || town || (near && near[0]); if (first && top && !typed && !cur.p) choose(top); else draw(); } // the exact stop first, then the suburb
       function find() {
         if (gps) gps.disabled = true; stat.textContent = 'Finding where you are…';
         locate().then(function (c) { stat.textContent = 'Looking up the place name…'; return nearby(c.latitude, c.longitude); }).then(function (r) {
@@ -619,7 +689,7 @@
       function draw() {
         var t = typed ? q.value.trim().toLowerCase() : '', h = '', seen = {}, cnt = 0, cs = sel ? sel.p.toLowerCase() : '';
         var row = function (x, small, attr) { var on = cs && x.p.toLowerCase() === cs; return '<button type="button" data-p="' + esc(x.p) + '" data-k="' + x.k + '" ' + attr + (on ? ' aria-pressed="true"' : '') + '><span>' + esc(x.p) + '</span><small>' + small + (on ? ' · selected' : '') + '</small></button>'; };
-        if (near) near.filter(function (x) { return !t || x.p.toLowerCase().indexOf(t) >= 0; }).forEach(function (x) { seen[x.p.toLowerCase()] = 1; h += row(x, KINDS[x.k] + (x.k === 'town' ? ' · you are here' : ' · ' + (x.dist < 10 ? x.dist.toFixed(1) : Math.round(x.dist)) + ' km'), 'data-exact="1"'); });
+        if (near) near.filter(function (x) { return !t || x.p.toLowerCase().indexOf(t) >= 0; }).forEach(function (x) { seen[x.p.toLowerCase()] = 1; h += row(x, KINDS[x.k] + (x.here ? ' · you are here' : x.k === 'town' ? ' · this area' : ' · ' + (x.dist < 10 ? x.dist.toFixed(1) : Math.round(x.dist)) + ' km'), 'data-exact="1"'); });
         saved.filter(function (x) { return !seen[x.p.toLowerCase()] && (!t || x.p.toLowerCase().indexOf(t) >= 0); }).slice(0, near && !t ? 4 : 8).forEach(function (x) { seen[x.p.toLowerCase()] = 1; h += row(x, (KINDS[x.k] || '') + ' · used before', 'data-saved="1"'); });
         if (t || !near) {
           var order = [S.settings.base].concat(Object.keys(TOWNS).filter(function (z) { return z !== S.settings.base; }));
@@ -744,7 +814,7 @@
         var sa = Math.floor((+a.slice(0, 2) * 60 + +a.slice(3)) / 15), sb = Math.ceil((+b.slice(0, 2) * 60 + +b.slice(3)) / 15); if (sb <= sa) sb += D;
         var k = Math.round((+box.querySelector('#sh-k').value || 0) * 4), l = Math.max(1, Math.round((+box.querySelector('#sh-l').value || 30) / 15));
         close();
-        coachGate(n, sa, sb, function (st) { snapshot(); setAbsRange(n, st, sb, 'w'); if (k > 0) for (var x = st + k; x + l < sb; x += k + l) setAbsRange(n, x, x + l, 'r'); save(); renderDiary(); });
+        coachGate(n, sa, sb, function (st) { editBlocks(n, function () { setAbsRange(n, st, sb, 'w'); if (k > 0) for (var x = st + k; x + l < sb; x += k + l) setAbsRange(n, x, x + l, 'r'); }); });
       });
     });
   }
@@ -892,15 +962,20 @@
       for (i = 0; i < D; i++) { if (s[i] === 'w') w++; if (A.ln[off + i]) l++; }
       var fs = A.findings.filter(function (f) { return !f.warn && f.at >= off && f.at < off + D; }).length;
       tw += w; tl += l; tf += fs; wk[k < 7 ? 0 : 1] += w; wl[k < 7 ? 0 : 1] += l;
-      rows += '<tr class="frow' + (n === nw.n ? ' today' : '') + '" data-n="' + n + '" tabindex="0"><td>' + fmtDay(n) + '</td><td>' + strip(n, A) + '</td><td class="num">' + (w ? hm(w) : '–') + '</td><td class="num">' + (l ? hm(l) : '–') + '</td><td>' + (fs ? '<span class="chip bad">' + fs + '</span>' : w ? '<span class="chip ok">OK</span>' : '') + '</td></tr>';
+      // running total and balance: the long work period and long/night, as at the end of that day (today: as at now)
+      var isT = n === nw.n, by = {}, sub = ''; try { standing(n, isT ? off + nw.i : off + D).m.list.forEach(function (q) { by[q.id] = q; }); } catch (er) {}
+      var bal = function (q, name, shortName, warnAt) { if (!q || !q.max) return ''; var left = Math.max(0, q.max - q.used), c = left <= 0 ? ' rd' : left < warnAt ? ' am' : ''; return '<span><i class="lw">' + name + '</i><i class="ls">' + shortName + '</i> <b>' + hm(q.used) + '</b> · <b class="lf' + c + '">' + (left < 4 ? left * 15 + 'm' : hm(left)) + ' left</b></span>'; };
+      var big = by.w14 ? bal(by.w14, '14 days', '14 days', 48) : by.w28 ? bal(by.w28, '28 days', '28 days', 48) : '', sec = by.ln7 ? bal(by.ln7, 'Long/night', 'L/night', 28) : by.w7 ? bal(by.w7, '7 days', '7 days', 48) : '';
+      if (big || sec) sub = '<tr class="fsub' + (isT ? ' today' : '') + '" data-n="' + n + '"><td colspan="5"><div>' + big + sec + (isT ? '<em>now</em>' : '') + '</div></td></tr>';
+      rows += '<tr class="frow' + (isT ? ' today' : '') + (sub ? ' hasub' : '') + '" data-n="' + n + '" tabindex="0"><td>' + fmtDay(n) + '</td><td>' + strip(n, A) + '</td><td class="num">' + (w ? hm(w) : '–') + '</td><td class="num">' + (l ? hm(l) : '–') + '</td><td>' + (fs ? '<span class="chip bad">' + fs + '</span>' : w ? '<span class="chip ok">OK</span>' : '') + '</td></tr>' + sub;
     }
     var st = standing(fortStart + 13, (fortStart + 14 - A.d0) * D);
     main.innerHTML = '<div class="wrap">' + (window.WDPlan ? window.WDPlan.tabs('fortnight') : '') + '<div class="datebar"><div class="day">' + fmtDay(fortStart) + ' to ' + fmtDay(fortStart + 13) + '</div><button class="btn" id="fp" aria-label="Back one week">‹ Week</button><button class="btn" id="fn" aria-label="Forward one week">Week ›</button></div>'
       + '<div class="tiles"><div class="tile"><b>' + hm(tw) + '</b><span>work in these 14 days</span></div><div class="tile"><b>' + hm(wk[0]) + ' / ' + hm(wk[1]) + '</b><span>work, week 1 / week 2</span></div><div class="tile"><b>' + hm(wl[0]) + ' / ' + hm(wl[1]) + '</b><span>long/night, week 1 / week 2</span></div><div class="tile"><b>' + tf + '</b><span>' + (tf === 1 ? 'issue' : 'issues') + ' found</span></div></div>'
-      + '<div class="cols"><div class="card"><h3>Day by day</h3><div class="tw"><table><thead><tr><th>Day</th><th>Midnight to midnight</th><th class="num">Work</th><th class="num">Long/night</th><th>Check</th></tr></thead><tbody>' + rows + '</tbody></table></div><p class="hint" style="margin-top:10px">Tap a day to open its sheet. Days after today are your plan.</p></div>'
+      + '<div class="cols"><div class="card"><h3>Day by day</h3><div class="tw"><table class="fort"><thead><tr><th>Day</th><th>Midnight to midnight</th><th class="num">Work</th><th class="num">Long/night</th><th>Check</th></tr></thead><tbody>' + rows + '</tbody></table></div><p class="hint" style="margin-top:10px">The small line is the running total and what is left, counted to the end of that day (today: to now) the same way the limits are checked. Tap a day to open its sheet. Days after today are your plan.</p></div>'
       + '<div class="card"><h3>Standing at the end of ' + fmtDay(fortStart + 13) + '</h3><div class="meters">' + metersHTML(st) + '</div></div></div></div>';
     on('fp', function () { fortStart -= 7; renderFort(); }); on('fn', function () { fortStart += 7; renderFort(); });
-    main.querySelectorAll('.frow').forEach(function (r) { var go = function () { focus = +r.dataset.n; location.hash = '#diary'; }; r.addEventListener('click', go); r.addEventListener('keydown', function (e) { if (e.key === 'Enter') go(); }); });
+    main.querySelectorAll('.frow, .fsub').forEach(function (r) { var go = function () { focus = +r.dataset.n; location.hash = '#diary'; }; r.addEventListener('click', go); r.addEventListener('keydown', function (e) { if (e.key === 'Enter') go(); }); });
   }
 
   /* ---------- rules ---------- */
@@ -945,7 +1020,7 @@
       + '<label>Most work in 7 days (h, 0 = none)<input type="number" id="c-w7" min="0" max="168" value="' + c.w7 + '"></label><label>Most work in 14 days (h, 0 = none)<input type="number" id="c-w14" min="0" max="336" value="' + c.w14 + '"></label>'
       + '<label>Most work in 28 days (h, 0 = none)<input type="number" id="c-w28" min="0" max="672" value="' + c.w28 + '"></label></div><p class="hint" style="margin-top:10px">Used only on days set to AFM / ACH.</p></div></div>'
       + '<div class="stack"><h2 class="sect">Backup and account</h2><div class="card stack" style="gap:12px"><h3>Your records</h3><div class="sync" id="sync">' + syncText() + '</div>'
-      + '<div class="tools"><button class="btn" id="exp">Save a backup file</button><button class="btn" id="copy">Copy backup</button><label class="btn" for="imp">Load a backup<input type="file" id="imp" accept=".json,application/json" hidden></label></div>'
+      + '<div class="tools"><button class="btn" id="exp">Save a backup file</button><button class="btn" id="copy">Copy backup</button><label class="btn" for="imp">Load a backup<input type="file" id="imp" accept=".json,application/json" hidden></label><button class="btn" id="rmdays">Remove days</button></div>'
       + '<div class="tools"><button class="btn" id="example">Load example fortnight</button><button class="btn danger" id="wipe">Delete all diary records</button>' + (document.querySelector('nav a[href="#rules"]') ? '' : '<button class="btn" id="gorules">Fatigue rules</button>') + '</div>'
       + '<p class="hint">' + Object.keys(S.days).filter(function (k) { return S.days[k].s && S.days[k].s.indexOf('w') >= 0; }).length + ' days with work recorded.</p></div>'
       + (window.WDDrive ? window.WDDrive.card() : '') + (HOSTED ? '' : '<div class="card stack" style="gap:10px"><h3>Account</h3><p class="hint">Log out to hand this phone to someone else, or to sign in with another account.</p><div class="tools"><button class="btn danger" id="logout">Log out</button></div></div>') + (HOSTED ? '' : '<h2 class="sect">The app</h2><div class="card"><h3>Parts of the app</h3><p class="hint">Turn off what you do not use. Nothing is deleted, and you can turn it back on.</p><div class="form" style="margin-top:10px">' + [['inv', 'Invoices'], ['forms', 'Safe Driving forms'], ['trips', 'Trip planner']].map(function (x) { return '<label>' + x[1] + '<select data-part="' + x[0] + '"><option value="1"' + (parts[x[0]] === false ? '' : ' selected') + '>On</option><option value="0"' + (parts[x[0]] === false ? ' selected' : '') + '>Off</option></select></label>'; }).join('') + '<label>Reminders to finish the record<select id="s-remind"><option value="all"' + ((st.remind || 'all') === 'all' ? ' selected' : '') + '>Places and odometers</option><option value="place"' + (st.remind === 'place' ? ' selected' : '') + '>Places only</option><option value="off"' + (st.remind === 'off' ? ' selected' : '') + '>Off</option></select></label></div></div><details class="card fold" id="mo-priv"' + op('mo-priv') + '><summary>Privacy: where your data goes</summary><ul class="todo"><li><b>On this phone.</b> Your diary, invoices, forms, notes and documents are kept in this app on this phone.</li><li><b>Your own Google Drive.</b> If you sign in with Google, a copy is saved in a folder called APS Logbook in your Drive. The app can only see the files it made itself. Nobody else can see them, and that includes the maker of this app.</li><li><b>Your location.</b> It is used only when you record a place or tap Find places near me. Your position is sent to the OpenStreetMap map services to look up the name. The app keeps only the place name you save.</li><li><b>Trip hours from addresses.</b> If you use it, the two addresses are sent to OpenStreetMap and to openrouteservice, with your own key.</li><li><b>No ads and no tracking.</b> The app does not collect usage data.</li><li><b>To remove your data.</b> Log out to remove it from this phone. Delete the APS Logbook folder in Google Drive to remove the cloud copy.</li></ul></details>') + '<div class="card"><h3>About</h3><p class="note warn">This is a counting helper, not an approved Electronic Work Diary. You must still fill in your written work diary (or an NHVR approved EWD). Limits are outer limits: do not drive if you are tired.</p><p class="hint" style="margin-top:10px">Rules follow the NHVR National Driver Work Diary, version 1.4 (2026), Parts 3 and 4.</p>' + (HOSTED ? '' : '<p class="hint" style="margin-top:10px">Place lookup reads your location only when you tap “Find places near me”. Your position is sent to OpenStreetMap services to get nearby names. Map data © OpenStreetMap contributors.</p><p class="hint" style="margin-top:10px">Version ' + VERSION + '</p>') + '</div></div></div></div>';
@@ -1003,6 +1078,7 @@
     on('gorules', function () { location.hash = '#rules'; });
     if (window.WDDrive) window.WDDrive.bind();
     on('logout', logOut);
+    on('rmdays', removeDays);
     on('example', function () { modal('<h2>Load example fortnight?</h2><p class="hint">This fills last week and this week with a BFM night roster: Monday to Thursday 8pm to 11am with rest breaks, and a short Friday shift. It replaces any entries on those 14 days.</p><div class="acts"><button class="btn" data-x>Cancel</button><button class="btn pri" id="ex-ok">Load example</button></div>', function (box, close) { box.querySelector('#ex-ok').addEventListener('click', function () { loadExample(); close(); focus = nowBase().n; location.hash = '#fortnight'; render(); }); }); });
     on('wipe', function () { modal('<h2>Delete all records?</h2><p class="hint">Every day\'s diary entries are removed. Invoices, forms, notes and documents are not touched. Save a backup first if you may need them.</p><div class="acts"><button class="btn" data-x>Cancel</button><button class="btn danger" id="w-ok">Delete everything</button></div>', function (box, close) { box.querySelector('#w-ok').addEventListener('click', function () { for (var k in S.days) { S.days[k] = { s: BLANK, t: Date.now() }; dirty(dayNum(k)); } S.live = null; undo = []; touchSettings(); save(); close(); render(); toast('All records deleted.'); }); }); });
   }
@@ -1093,6 +1169,32 @@
       D2.syncNow().then(go, go); setTimeout(go, 12000);
     } else if (!D2 || S.settings.guest) setupPage();
     else welcomePage(); // also after a cancelled Google sign-in
+  }
+  function bookPage(m) { // one diary page, with buttons to turn to the day before or after
+    window.WDOffice.core().then(function (APS) {
+      return window.WDOffice.preview('Diary-' + keyOf(m), [pageSvg(APS, m)], { label: fmtDay(m, true), prev: function () { bookPage(m - 1); }, next: function () { bookPage(m + 1); }, closed: function () { if (focus !== m && location.hash === '#diary') { focus = m; render(); } } });
+    }).catch(function (e) { toast((e && e.message) || 'The page could not be made.'); });
+  }
+  function removeDays() { // clear the records of a range of days, for old plans or test days
+    var nw = nowBase(), has = function (k) { var d = S.days[k]; return d && ((d.s && d.s.indexOf('w') >= 0) || (d.ev && Object.keys(d.ev).length) || d.opt); };
+    var ks = Object.keys(S.days).filter(has).sort(), after = ks.filter(function (k) { return k > keyOf(nw.n); });
+    if (!ks.length) return toast('There are no records to remove.');
+    var a0 = after.length ? after[0] : ks[0], b0 = after.length ? after[after.length - 1] : ks[0];
+    modal('<h2>Remove days</h2><p class="hint">Clears the work, places, odometers and hours option of every day in the range. Use it for old plans or test days. Invoices, forms and notes are not touched.</p>'
+      + '<div class="form" style="grid-template-columns:1fr 1fr"><label>From<input type="date" id="rd-a" value="' + a0 + '"></label><label>To<input type="date" id="rd-b" value="' + b0 + '"></label></div>'
+      + (after.length ? '<div class="tools" style="margin-top:8px"><button class="btn sm" id="rd-fut">All days after today</button></div>' : '') + '<p class="note" id="rd-n" role="status" style="margin-top:10px"></p><div class="acts"><button class="btn" data-x>Cancel</button><button class="btn danger" id="rd-ok">Remove</button></div>', function (box, close) {
+      var A = box.querySelector('#rd-a'), B = box.querySelector('#rd-b'), N = box.querySelector('#rd-n'), ok = box.querySelector('#rd-ok'), armed = false;
+      var pick = function () { return A.value && B.value && A.value <= B.value ? ks.filter(function (k) { return k >= A.value && k <= B.value; }) : []; };
+      var show = function () { var L = pick(), past = L.filter(function (k) { return k <= keyOf(nw.n); }).length; armed = false; ok.textContent = 'Remove'; ok.disabled = !L.length; N.textContent = L.length ? L.length + ' day' + (L.length > 1 ? 's' : '') + ' with records, from ' + fmtDay(dayNum(L[0]), true) + ' to ' + fmtDay(dayNum(L[L.length - 1]), true) + '.' + (past ? ' ' + past + ' of them ' + (past > 1 ? 'are' : 'is') + ' today or in the past: only remove days that are not real work records.' : '') : 'No days with records in this range.'; };
+      A.addEventListener('change', show); B.addEventListener('change', show); show();
+      var f = box.querySelector('#rd-fut'); if (f) f.addEventListener('click', function () { A.value = after[0]; B.value = after[after.length - 1]; show(); });
+      ok.addEventListener('click', function () {
+        var L = pick(); if (!L.length) return;
+        if (!armed) { armed = true; ok.textContent = 'Tap again to remove ' + L.length + ' day' + (L.length > 1 ? 's' : ''); return; }
+        snapshot(); L.forEach(function (k) { var d = S.days[k]; d.s = BLANK; delete d.ev; delete d.opt; delete d.skip; d.c = 1; d.t = Date.now(); dirty(dayNum(k)); });
+        save(); close(); render(); toast(L.length + ' day' + (L.length > 1 ? 's' : '') + ' removed. Undo is on the Diary page.', 7000);
+      });
+    });
   }
   function logOut() {
     var D2 = window.WDDrive, on = D2 && D2.connected();

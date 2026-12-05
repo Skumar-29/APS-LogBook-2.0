@@ -17,6 +17,15 @@
     var base = keys(W, c), t = W.slice(); t[X] = 1; var bad = firstNew(t, base, c);
     if (bad) {
       var ok = null; for (var x = X + 1; x < X + 2 * D && x < W.length; x++) { if (W[x]) break; var t2 = W.slice(); t2[x] = 1; if (!firstNew(t2, base, c)) { ok = x; break; } }
+      // Is the breach only there because of work already in the diary on later days (old plans)?
+      var cut = W.slice(), later = -1, y; for (y = X + 1; y < cut.length; y++) if (cut[y]) { if (later < 0) later = y; cut[y] = 0; }
+      if (later >= 0) {
+        var b2 = keys(cut, c), t3 = cut.slice(); t3[X] = 1;
+        if (!firstNew(t3, b2, c)) {
+          var full = function (abs) { return WD.fmtDay(c.n + Math.floor((abs - c.off) / D)) + ' ' + WD.clock(abs); };
+          return out('warn', 'Later days in your diary would breach', 'Starting at ' + WD.clock(a) + ' is legal for your record up to now. But with the work already in your diary on later days (from ' + full(later) + '), it gives a breach on ' + full(bad.at) + ': ' + bad.label + '. ' + bad.msg.split('. ')[0].replace(/\.$/, '') + '. If those later days are old plans, remove them under More, Remove days.', null);
+        }
+      }
       return out('warn', 'Starting at ' + WD.clock(a) + ' breaks a limit', bad.label + ': ' + bad.msg + (ok != null ? ' The earliest start that fits is ' + at(ok) + '.' : ''), ok);
     }
     // 2. close to 24 continuous hours

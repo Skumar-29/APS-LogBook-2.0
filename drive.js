@@ -9,6 +9,7 @@
   var BUILTIN = '776820088729-3prn1icrmoca7luv9v4v1qa2k0h88csr.apps.googleusercontent.com'; // the app owner's public Client ID
   try { Object.assign(cfg, JSON.parse(localStorage.getItem(K) || '{}')); } catch (e) {}
   if (!cfg.clientId) cfg.clientId = BUILTIN;
+  if (!cfg.acct && cfg.fileId) cfg.acct = cfg.fileId; // records on this device belong to the account that holds this sync file
   var busy = false, again = false, timer = null, state = 'off', note = '';
   function keep() { try { localStorage.setItem(K, JSON.stringify(cfg)); } catch (e) {} }
   function tokenOk() { return !!cfg.token && Date.now() < cfg.exp; }
@@ -74,6 +75,9 @@
     var fid, files, mainFile, pulled = false, office;
     return folder().then(function (id) { fid = id; return list("'" + fid + "' in parents"); }).then(function (all) {
       files = {}; all.forEach(function (f) { files[f.name] = f; }); mainFile = files[MAIN];
+      return owner(mainFile);
+    }).then(function (go) {
+      if (go === false) throw { ask: true };
       if (!mainFile || (mainFile.id === cfg.fileId && String(mainFile.version) === String(cfg.version))) return null;
       return read(mainFile.id).then(function (t) { try { return JSON.parse(t); } catch (e) { return null; } });
     }).then(function (remote) {
@@ -94,7 +98,7 @@
       var st = WD.S, body = JSON.stringify({ days: st.days, settings: st.settings, office: office }), h = hashOf(body);
       if (mainFile && h === cfg.hash && mainFile.id === cfg.fileId) { cfg.version = String(mainFile.version); return; }
       var text = JSON.stringify({ app: 'work-diary-sync', v: 1, saved: new Date().toISOString(), days: st.days, settings: st.settings, office: office });
-      return (mainFile ? update(mainFile.id, text) : create(MAIN, fid, text)).then(function (f) { cfg.fileId = f.id; cfg.version = String(f.version); cfg.hash = h; mainFile = { id: f.id }; });
+      return (mainFile ? update(mainFile.id, text) : create(MAIN, fid, text)).then(function (f) { cfg.fileId = f.id; cfg.acct = f.id; cfg.version = String(f.version); cfg.hash = h; mainFile = { id: f.id }; });
     }).then(function () { // one dated backup copy a day, newest thirty kept
       var day = new Date().toISOString().slice(0, 10); if (cfg.backupDay === day || !mainFile) return;
       var name = 'backup-' + day + '.json';
@@ -108,9 +112,43 @@
       if (again) { again = false; return sync(); }
     }).catch(function (e) {
       busy = false; again = false;
-      if (e && e.auth) set('need', 'Tap to sign in to Google again.');
+      if (e && e.ask) { set('ask', 'Choose what to do with the records on this device.'); askOwner(); }
+      else if (e && e.auth) set('need', 'Tap to sign in to Google again.');
       else if (e && e.gone) { cfg.folderId = ''; cfg.fileId = ''; cfg.version = ''; cfg.hash = ''; keep(); set('err', 'The Drive folder was moved or deleted. Tap Sync now to make it again.'); }
       else set('err', (e && e.message) || 'Sync failed. It will try again.');
+    });
+  }
+  /* ---------- whose records are on this device? ----------
+     Records made without an account, or under another Google account, are never mixed into this account by themselves.
+     The account is known by its sync file in Drive. */
+  var pend = null;
+  function localHas() {
+    var d = WD.S.days, any = Object.keys(d).some(function (k) { return d[k] && d[k].s && d[k].s.indexOf('w') >= 0; });
+    if (any || !window.WDOffice) return Promise.resolve(any);
+    return window.WDOffice.syncState().then(function (o) { return !!(o && ((o.invoices || []).length || (o.forms || []).length || (o.notes || []).length || (o.documents || []).length)); }).catch(function () { return false; });
+  }
+  function owner(mainFile) { // true: go on with the sync; false: the driver must choose first
+    if (!mainFile) return Promise.resolve(true);                       // nothing in this account yet: these records start it
+    if (cfg.acct === mainFile.id) return Promise.resolve(true);        // same account as before
+    if (cfg.acct) { pend = { kind: 'other', id: mainFile.id }; return Promise.resolve(false); }
+    return localHas().then(function (has) { if (!has) { cfg.acct = mainFile.id; keep(); return true; } pend = { kind: 'guest', id: mainFile.id }; return false; });
+  }
+  function askOwner() {
+    if (!pend || document.getElementById('own-box')) return;
+    var guest = pend.kind === 'guest', m = document.createElement('div'); m.className = 'modal'; m.id = 'own-box';
+    m.innerHTML = '<div class="box" role="dialog" aria-modal="true"><h2>Records on this device</h2><p class="hint">' + (guest ? 'This device has records that were made without signing in. Your Google account already has its own records.' : 'This device has records from a different Google account.') + ' Nothing has been sent to your account yet. Choose what to do.</p>'
+      + '<div class="acts" style="flex-direction:column;align-items:stretch"><button class="ownbtn btn pri" data-o="use">Use my account’s records<small>The records on this device are removed from this device.</small></button>'
+      + (guest ? '<button class="ownbtn btn" data-o="add">Add this device’s records to my account<small>Only if they are your real records.</small></button>' : '')
+      + '<button class="ownbtn btn" data-o="no">Not now<small>Stay signed out. Nothing is changed.</small></button></div></div>';
+    document.body.appendChild(m);
+    m.addEventListener('click', function (e) {
+      var b = e.target.closest('button[data-o]'); if (!b) return; var o = b.dataset.o, id = pend.id; m.remove();
+      if (o === 'no') { pend = null; cfg.connected = false; cfg.token = ''; cfg.exp = 0; keep(); set('off', 'Signed out. The records on this device were not sent anywhere.'); WD.render(); return; }
+      cfg.acct = id; cfg.fileId = ''; cfg.version = ''; cfg.hash = ''; cfg.lastSync = 0; keep(); pend = null;
+      if (o === 'add') return sync(true);
+      WD.toast('Loading your account’s records…'); // remove what is here, then start again signed in: the account's records load
+      try { localStorage.removeItem('workdiary.v1'); } catch (er) {}
+      (window.WDOffice ? window.WDOffice.wipe() : Promise.resolve()).catch(function () {}).then(function () { location.replace(location.pathname); });
     });
   }
   function changed() { if (!cfg.connected) return; clearTimeout(timer); timer = setTimeout(function () { sync(); }, 12000); }
@@ -118,11 +156,11 @@
   /* ---------- screen ---------- */
   var chip = document.createElement('button'); chip.type = 'button'; chip.id = 'drivechip'; chip.className = 'drivechip'; chip.hidden = true;
   var top = document.querySelector('.top'); if (top) top.insertBefore(chip, top.querySelector('.opt'));
-  chip.addEventListener('click', function () { if (state === 'need') signIn(true); else if (state === 'err' || state === 'wait') sync(true); else location.hash = '#more'; });
+  chip.addEventListener('click', function () { if (state === 'ask') askOwner(); else if (state === 'need') signIn(true); else if (state === 'err' || state === 'wait') sync(true); else location.hash = '#more'; });
   function set(s, m) {
     state = s; note = m || '';
     chip.hidden = !cfg.connected; chip.dataset.s = s;
-    chip.textContent = s === 'need' ? 'Drive: sign in' : s === 'sync' ? 'Syncing…' : s === 'err' ? 'Drive: retry' : s === 'wait' ? 'Drive: offline' : 'Drive ✓';
+    chip.textContent = s === 'ask' ? 'Drive: choose' : s === 'need' ? 'Drive: sign in' : s === 'sync' ? 'Syncing…' : s === 'err' ? 'Drive: retry' : s === 'wait' ? 'Drive: offline' : 'Drive ✓';
     var el = document.getElementById('gd-status'); if (el) el.textContent = statusText();
   }
   function statusText() {
