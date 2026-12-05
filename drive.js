@@ -204,7 +204,7 @@
       var a = document.getElementById('gd-in'); if (a) a.addEventListener('click', function () { if (id) { cfg.clientId = id.value.trim() || BUILTIN; keep(); } if (!/\.apps\.googleusercontent\.com$/.test(cfg.clientId)) return WD.toast('That does not look like a Google Client ID. It ends with .apps.googleusercontent.com'); signIn(false); });
       var s = document.getElementById('gd-sync'); if (s) s.addEventListener('click', function () { if (!tokenOk()) return signIn(true); sync(true); });
       var rs = document.getElementById('gd-restore'); if (rs) rs.addEventListener('click', restoreDialog);
-      var o = document.getElementById('gd-out'); if (o) o.addEventListener('click', function () { cfg.connected = false; cfg.token = ''; cfg.exp = 0; cfg.folderId = ''; cfg.fileId = ''; cfg.version = ''; cfg.hash = ''; keep(); set('off', 'Disconnected. Your records stay on this device and in your Drive.'); WD.render(); });
+      var o = document.getElementById('gd-out'); if (o) o.addEventListener('click', function () { if (!o.dataset.sure) { o.dataset.sure = '1'; o.textContent = 'Tap again to disconnect'; setTimeout(function () { if (document.body.contains(o)) { delete o.dataset.sure; o.textContent = 'Disconnect'; } }, 5000); return; } cfg.connected = false; cfg.token = ''; cfg.exp = 0; cfg.folderId = ''; cfg.fileId = ''; cfg.version = ''; cfg.hash = ''; keep(); set('off', 'Disconnected. Your records stay on this device and in your Drive.'); WD.render(); });
     }
   };
   if (cfg.connected) {

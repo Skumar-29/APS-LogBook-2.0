@@ -464,3 +464,27 @@ button.chip{font:600 13px var(--f-body);cursor:pointer;-webkit-appearance:none;a
 .fsub td>div{gap:2px 10px}
 .fsub .lw{display:none}.fsub .ls{display:inline}
 }
+
+/* 2.20.0 lock for older days: a slim row where the Today strip sits. Quiet when locked, a small digital countdown when unlocked. */
+.lockbar{flex:1 1 100%;height:36px;min-height:36px;border-radius:8px;padding:0 6px 0 12px;display:flex;align-items:center;gap:8px;background:var(--surface2);border-left:5px solid var(--line);white-space:nowrap;overflow:hidden}
+.lockbar .lk{width:13px;height:11px;border-radius:2px;background:var(--muted);position:relative;flex:0 0 auto;margin-top:5px}
+.lockbar .lk::before{content:"";position:absolute;left:2px;bottom:10px;width:5px;height:6px;border:2px solid var(--muted);border-bottom:0;border-radius:5px 5px 0 0}
+.lockbar.open .lk{background:var(--work)}.lockbar.open .lk::before{border-color:var(--work);left:6px}
+.lockbar .lt{font:600 13.5px var(--f-body);color:var(--muted);letter-spacing:.02em}
+.lockbar.open{border-left-color:var(--work)}.lockbar.open .lt{color:var(--ink)}
+.lockbar .dg{font:700 17px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-variant-numeric:tabular-nums;letter-spacing:.06em;color:var(--work);background:var(--bg);border:1px solid var(--line);border-radius:5px;padding:1px 7px;line-height:1.35}
+.lockbar .lb{margin-left:auto;border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:6px;font:600 13.5px var(--f-body);padding:0 12px;height:28px;cursor:pointer;flex:0 0 auto}
+.sheet.lockd .b{cursor:default}
+@media (max-height:640px) and (max-width:699px){.lockbar{height:30px;min-height:30px}.lockbar .lb{height:24px}}
+/* the page number is easy to see */
+#pgchip{background:var(--line);color:var(--ink);border-color:transparent;font-weight:700}
+.lockbar.blank{visibility:hidden}
+
+/* 2.21.0 important details are shown as plain text until Edit is tapped */
+fieldset.prot{border:0;margin:0;padding:0;min-width:0}
+fieldset.prot[disabled] input,fieldset.prot[disabled] select{background:transparent;border-color:transparent;color:var(--ink);opacity:1;-webkit-text-fill-color:var(--ink);padding-left:0;-webkit-appearance:none;appearance:none;background-image:none;font-weight:600;pointer-events:none}
+fieldset.prot[disabled] input::placeholder{color:transparent}
+fieldset.prot[disabled] .btn{display:none}
+fieldset.prot[disabled] .bookrow .btn{display:none}
+fieldset.prot[disabled] input,fieldset.prot[disabled] select{min-height:0;height:auto;padding-top:0;padding-bottom:0;line-height:1.3}
+fieldset.prot[disabled] .form{gap:10px 16px}
