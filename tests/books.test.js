@@ -85,7 +85,9 @@ test('the fresh start is undone by turning fresh off, records were never removed
 
 test('checks on a new book', () => {
   assert.match(B.check(books, { d: '2026-12-01', no: '', p: 1, reason: 'lost' }), /number/);
-  assert.match(B.check(books, { d: '2026-12-01', no: 'A', p: 0, reason: 'lost' }), /page/);
+  assert.match(B.check(books, { d: '2026-12-01', no: 'A', p: -1, reason: 'lost' }), /page/);
+  assert.match(B.check(books, { d: '2026-12-01', no: 'A', p: NaN, reason: 'lost' }), /page/);
+  assert.strictEqual(B.check(books, { d: '2026-12-01', no: 'A', p: 0, reason: 'lost' }), null);
   assert.match(B.check(books, { d: '2026-11-20', no: 'A', p: 1, reason: 'lost' }), /already/);
   assert.match(B.check(books, { d: '2026-02-30', no: 'A', p: 1, reason: 'lost' }), /day/);
   assert.match(B.check(books, { d: '2026-12-01', no: 'A', p: 1, reason: 'misplaced' }), /why/);
@@ -142,4 +144,14 @@ test('completed book in the middle of a week: the count runs straight across boo
   const W = timeline(days, 0, 10, B.freshCut(books) ? 1 : null);
   let w = 0; for (const x of W) w += x;
   assert.strictEqual(w, h(33));
+});
+
+test('a book can start at page 00', () => {
+  const L = B.add(books, { d: '2026-12-11', no: 'W400', p: parseInt('00', 10), reason: 'lost', fresh: true });
+  assert.strictEqual(B.pageOf(L, B.dayNum('2026-12-11'), false).page, 0);
+  assert.strictEqual(B.pageOf(L, B.dayNum('2026-12-13'), false).page, 2);
+  assert.strictEqual(B.fmtPage(0), '00');
+  assert.strictEqual(B.fmtPage(7), '07');
+  assert.strictEqual(B.fmtPage(42), '42');
+  assert.strictEqual(B.freshCut(L), '2026-12-11');
 });

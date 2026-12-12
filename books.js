@@ -20,11 +20,14 @@
 
   function dayNum(key) { var p = String(key).split('-'); return Math.round(Date.UTC(+p[0], +p[1] - 1, +p[2]) / 864e5); }
   function keyOf(n) { var d = new Date(n * 864e5); return d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0') + '-' + String(d.getUTCDate()).padStart(2, '0'); }
+  // Paper diaries can start at page 00, so 0 is a real page
+  function okPage(p) { return p !== '' && p != null && isFinite(+p) && +p >= 0 && Math.floor(+p) === +p; }
+  function fmtPage(p) { p = +p; return p < 10 ? '0' + p : String(p); }
   function validKey(k) { return typeof k === 'string' && /^\d{4}-\d\d-\d\d$/.test(k) && keyOf(dayNum(k)) === k; }
 
   // Old saves only have { d, no, p }. Those lines are kept as they are: a line with no reason is a page-count line.
   function list(books) {
-    return (Array.isArray(books) ? books : []).filter(function (b) { return b && validKey(b.d) && +b.p > 0; })
+    return (Array.isArray(books) ? books : []).filter(function (b) { return b && validKey(b.d) && okPage(b.p); })
       .slice().sort(function (a, b) { return a.d < b.d ? -1 : a.d > b.d ? 1 : 0; });
   }
   // The line in force on a day (latest first day on or before it)
@@ -62,7 +65,7 @@
   function check(books, e) {
     if (!e || !REASONS[e.reason]) return 'Choose why you have this book.';
     if (!validKey(e.d)) return 'Choose the day of the first page.';
-    if (!(+e.p > 0) || Math.floor(+e.p) !== +e.p) return 'Enter the first page number (1 or more).';
+    if (!okPage(e.p)) return 'Enter the first page number (00 or more).';
     if (!String(e.no || '').trim()) return 'Enter the work diary number.';
     var L = list(books).filter(function (x) { return x.reason && x.id !== e.id; });
     if (L.some(function (x) { return x.d === e.d; })) return 'Another book already starts on that day.';
@@ -84,7 +87,7 @@
       + (reason === 'damaged' ? ' The NHVR form has no "damaged" box: if the damaged diary can no longer be used, tick Destroyed and describe the damage.' : '');
   }
 
-  var api = { REASONS: REASONS, list: list, lineAt: lineAt, bookAt: bookAt, pageOf: pageOf, freshCut: freshCut, needDays: needDays, history: history, review: review, check: check, add: add, nhvrNote: nhvrNote, dayNum: dayNum, keyOf: keyOf };
+  var api = { REASONS: REASONS, list: list, lineAt: lineAt, bookAt: bookAt, pageOf: pageOf, freshCut: freshCut, needDays: needDays, history: history, review: review, check: check, add: add, nhvrNote: nhvrNote, fmtPage: fmtPage, okPage: okPage, dayNum: dayNum, keyOf: keyOf };
   root.WDBooks = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -4,7 +4,7 @@
   var ZONES = { ACT: 'Australia/Sydney', NSW: 'Australia/Sydney', VIC: 'Australia/Melbourne', QLD: 'Australia/Brisbane', SA: 'Australia/Adelaide', TAS: 'Australia/Hobart', NT: 'Australia/Darwin', WA: 'Australia/Perth' };
   var DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   var BLANK = new Array(D + 1).join('r');
-  var KEY = 'workdiary.v1', VERSION = '2.22.0';
+  var KEY = 'workdiary.v1', VERSION = '2.22.1';
   var HOSTED = !!(window.claude && window.claude.use); // true inside Claude, false on your own site
 
   /* ---------- state ---------- */
@@ -312,7 +312,7 @@
       for (var q = 0; q < 4; q++) { i = h * 4 + q; cells += '<button type="button" class="b" data-i="' + i + '" tabindex="' + (i === 0 ? 0 : -1) + '" aria-label="' + clock(i) + '"></button>'; }
       cells += '</div></div>';
     }
-    var html = '<div class="wrap"><div class="daybar" id="daybar"><div class="day"><span class="dname">' + fmtDay(n) + '<span class="yr"> ' + new Date(n * 864e5).getUTCFullYear() + '</span></span>' + (n > nw.n ? ' <span class="chip">Plan</span>' : isToday ? ' <span class="chip ok">Today</span>' : '') + (archived(n) ? ' <span class="chip">Archived · not counted</span>' : bad ? ' <button type="button" class="chip bad" id="isschip" aria-label="Show ' + bad + ' issue' + (bad > 1 ? 's' : '') + '">' + bad + ' issue' + (bad > 1 ? 's' : '') + '</button>' : w ? ' <span class="chip ok">Within limits</span>' : ' <span class="chip">No work</span>') + (function () { var pg = pageOf(n); return pg ? ' <span class="chip" id="pgchip" title="' + (pg.no ? 'Book ' + esc(pg.no) + ', ' : '') + 'page ' + pg.page + '"><span class="pgl">' + (pg.no ? 'Book ' + esc(pg.no) + ' · ' : '') + 'Page </span><span class="pgs">Pg </span>' + pg.page + '</span>' : ''; })() + '</div>'
+    var html = '<div class="wrap"><div class="daybar" id="daybar"><div class="day"><span class="dname">' + fmtDay(n) + '<span class="yr"> ' + new Date(n * 864e5).getUTCFullYear() + '</span></span>' + (n > nw.n ? ' <span class="chip">Plan</span>' : isToday ? ' <span class="chip ok">Today</span>' : '') + (archived(n) ? ' <span class="chip">Archived · not counted</span>' : bad ? ' <button type="button" class="chip bad" id="isschip" aria-label="Show ' + bad + ' issue' + (bad > 1 ? 's' : '') + '">' + bad + ' issue' + (bad > 1 ? 's' : '') + '</button>' : w ? ' <span class="chip ok">Within limits</span>' : ' <span class="chip">No work</span>') + (function () { var pg = pageOf(n); return pg ? ' <span class="chip" id="pgchip" title="' + (pg.no ? 'Book ' + esc(pg.no) + ', ' : '') + 'page ' + window.WDBooks.fmtPage(pg.page) + '"><span class="pgl">' + (pg.no ? 'Book ' + esc(pg.no) + ' · ' : '') + 'Page </span><span class="pgs">Pg </span>' + window.WDBooks.fmtPage(pg.page) + '</span>' : ''; })() + '</div>'
       + '<div class="daynav"><button class="btn" id="prev" aria-label="Previous day">‹</button><button class="btn" id="today">Today</button><input type="date" id="pick" aria-label="Go to date" value="' + keyOf(n) + '"><button class="btn" id="next" aria-label="Next day">›</button></div>' + (n < nw.n ? lockBar(n) : '') + (n >= nw.n && window.WDPlan && window.WDPlan.quick ? '<div class="canwork" id="canwork" role="status"><b>Checking…</b></div>' : '') + '</div>'
       + '<div class="cols"><div class="stack">'
       + '<div class="card stack sheetcard" style="gap:12px">'
@@ -771,7 +771,7 @@
       + '<label>Place of issue<input id="bk-place" autocomplete="off" placeholder="Bundamba"></label>'
       + '<label>State or territory<select id="bk-state"><option value=""></option>' + states.map(function (x) { return '<option' + (x === S.settings.base ? ' selected' : '') + '>' + x + '</option>'; }).join('') + '</select></label>'
       + '<label>Day of the first page you use<input type="date" id="bk-d" value="' + today + '"></label>'
-      + '<label>First page number<input id="bk-p" type="text" inputmode="numeric" pattern="[0-9]*" value="1" autocomplete="off"></label></div>'
+      + '<label>First page number<input id="bk-p" type="text" inputmode="numeric" pattern="[0-9]*" value="00" autocomplete="off"></label></div>'
       + '<div class="stack" id="bk-keep" hidden style="gap:8px"><b>Do you want to keep your older records?</b><div class="pick col"><label><input type="radio" name="bk-k" value="keep" checked> Keep my older records and carry on (recommended)</label><label><input type="radio" name="bk-k" value="fresh"> Start from scratch</label></div>'
       + '<div id="bk-fresh" hidden class="stack" style="gap:8px"><p class="note warn"><b>Start from scratch.</b> Your hours and checks will start again from the first day of the new book. Your older records are <b>not deleted</b>: they are archived, shown as "not counted", and you can count them again at any time under More. A backup file is saved first.</p><p class="note warn">The app cannot see work before the fresh start, so 7-day and longer limits stay provisional until it has enough new records. Your old work still counts in law: check it from your supplementary records.</p><label class="pick"><input type="checkbox" id="bk-ok"> I understand</label></div></div>'
       + '<p class="note" id="bk-err" role="alert" hidden></p>'
@@ -791,7 +791,7 @@
         var commit = function () {
           S.settings.books = B.add(S.settings.books, e); touchSettings(); save(); close(); render();
           var note = B.nhvrNote(r);
-          modal('<h2>Book ' + esc(e.no.trim().toUpperCase()) + ' saved</h2><p class="hint">Page ' + e.p + ' is ' + esc(fmtDay(dayNum(e.d), true)) + '. ' + (fresh ? 'Your hours now count from that day. Older records are archived, not deleted.' : r === 'first' ? '' : 'Your hours carry on across both books.') + '</p>' + (note ? '<p class="note warn"><b>Tell the NHVR.</b> ' + esc(note) + '</p>' : '') + '<div class="acts"><button class="btn pri" data-x>OK</button></div>');
+          modal('<h2>Book ' + esc(e.no.trim().toUpperCase()) + ' saved</h2><p class="hint">Page ' + window.WDBooks.fmtPage(e.p) + ' is ' + esc(fmtDay(dayNum(e.d), true)) + '. ' + (fresh ? 'Your hours now count from that day. Older records are archived, not deleted.' : r === 'first' ? '' : 'Your hours carry on across both books.') + '</p>' + (note ? '<p class="note warn"><b>Tell the NHVR.</b> ' + esc(note) + '</p>' : '') + '<div class="acts"><button class="btn pri" data-x>OK</button></div>');
         };
         if (!fresh) return commit();
         q('#bk-save').disabled = true; q('#bk-save').textContent = 'Saving a backup…';
@@ -799,7 +799,7 @@
       });
     });
   }
-  function pageSvg(APS, n) { var pg = pageOf(n); return APS.diaryPage(diaryDay(n), pg ? { number: String(pg.page), status: 'Active' } : null, pg && pg.no ? { number: pg.no } : null); }
+  function pageSvg(APS, n) { var pg = pageOf(n); return APS.diaryPage(diaryDay(n), pg ? { number: window.WDBooks.fmtPage(pg.page), status: 'Active' } : null, pg && pg.no ? { number: pg.no } : null); }
   /* ---------- saved trucks and trailers, capital letters, suggestions ---------- */
   var REGO = { 'tk-plate': 'truck', 'plate': 'truck', 's-plate': 'truck', 'su-plate': 'truck', 'fv-pm': 'truck', 'fv-t1': 'trailer', 'fv-t2': 'trailer', 'fv-t3': 'trailer' }, UPPER = { 's-accr': 1, 's-book': 1, 'fv-accreditation': 1, 'ta-from': 1, 'ta-to': 1 };
   function regoKey(v) { return String(v).toUpperCase().replace(/[^A-Z0-9]/g, ''); }
@@ -1090,10 +1090,10 @@
         var chips = function (kind, label) { var L = rg[kind] || []; return '<div><small class="hint">' + label + '</small><div class="regolist">' + (L.length ? L.map(function (x, i) { return '<span class="chip">' + esc(x) + '<button type="button" class="chipx" data-rgx="' + kind + ':' + i + '" aria-label="Remove ' + esc(x) + '">×</button></span>'; }).join('') : '<span class="hint">None saved yet. They are saved when you type them.</span>') + '</div></div>'; };
         var line = function (x) {
           var r = x.reason && B.REASONS[x.reason];
-          return '<div class="bookrow"><span>' + (r ? '<b>Book ' + esc(x.no || '?') + '</b> from ' + fmtDay(dayNum(x.d), true) + ', page ' + x.p + '<br><small class="hint">' + esc(r.label) + (x.why ? ': ' + esc(x.why) : '') + (x.place ? ' · issued at ' + esc(x.place) + (x.state ? ' ' + esc(x.state) : '') : '') + (x.fresh ? ' · <b>fresh start</b>' : '') + '</small>' : 'Page count from ' + fmtDay(dayNum(x.d), true) + ': ' + (x.no ? 'book ' + esc(x.no) + ', ' : '') + 'page ' + x.p) + '</span><button class="btn sm danger" data-bkx="' + x.d + '">Remove</button></div>';
+          return '<div class="bookrow"><span>' + (r ? '<b>Book ' + esc(x.no || '?') + '</b> from ' + fmtDay(dayNum(x.d), true) + ', page ' + window.WDBooks.fmtPage(x.p) + '<br><small class="hint">' + esc(r.label) + (x.why ? ': ' + esc(x.why) : '') + (x.place ? ' · issued at ' + esc(x.place) + (x.state ? ' ' + esc(x.state) : '') : '') + (x.fresh ? ' · <b>fresh start</b>' : '') + '</small>' : 'Page count from ' + fmtDay(dayNum(x.d), true) + ': ' + (x.no ? 'book ' + esc(x.no) + ', ' : '') + 'page ' + window.WDBooks.fmtPage(x.p)) + '</span><button class="btn sm danger" data-bkx="' + x.d + '">Remove</button></div>';
         };
-        return '<h2 class="sect">Paper diary and vehicles</h2><details class="card fold" id="mo-book"' + op('mo-book') + '><summary>My work diary books' + (cur ? ' · ' + (cur.no ? 'book ' + esc(cur.no) + ', ' : '') + 'page ' + cur.page : '') + '</summary><p class="hint">Add each paper work diary book you are issued. Page numbers follow each book, and the book number prints on your diary pages and PDFs.</p>'
-          + (cur ? '<p class="note" style="border-color:var(--work);color:var(--ink);margin:10px 0">Today: ' + (cur.no ? 'book ' + esc(cur.no) + ', ' : '') + 'page ' + cur.page + '</p>' : '')
+        return '<h2 class="sect">Paper diary and vehicles</h2><details class="card fold" id="mo-book"' + op('mo-book') + '><summary>My work diary books' + (cur ? ' · ' + (cur.no ? 'book ' + esc(cur.no) + ', ' : '') + 'page ' + window.WDBooks.fmtPage(cur.page) : '') + '</summary><p class="hint">Add each paper work diary book you are issued. Page numbers follow each book, and the book number prints on your diary pages and PDFs.</p>'
+          + (cur ? '<p class="note" style="border-color:var(--work);color:var(--ink);margin:10px 0">Today: ' + (cur.no ? 'book ' + esc(cur.no) + ', ' : '') + 'page ' + window.WDBooks.fmtPage(cur.page) + '</p>' : '')
           + (cutK ? '<div class="note warn" style="margin:10px 0"><b>Fresh start from ' + esc(fmtDay(dayNum(cutK), true)) + '.</b> Records before that day are archived and not counted. They have not been deleted.<div class="tools" style="margin-top:8px"><button class="btn sm" id="bk-unfresh" data-d="' + cutK + '">Count my older records again</button></div></div>' : '')
           + '<div class="tools" style="justify-content:flex-end">' + edBtn('book') + '</div><fieldset class="prot"' + (moreEdit.book ? '' : ' disabled') + '><div class="tools" style="margin-top:6px"><button class="btn pri" id="bk-new" style="flex:1 1 100%">New work diary book</button></div>'
           + (bk.length ? '<div class="stack" style="gap:6px;margin-top:12px">' + bk.map(line).join('') + '</div>' : '')
@@ -1141,9 +1141,9 @@
     bind('s-pskip', function (v) { st.pageSkip = v === '1'; });
     on('s-booksave', function () {
       var no = document.getElementById('s-book').value.trim().toUpperCase(), p = parseInt(document.getElementById('s-page').value, 10), d = document.getElementById('s-pdate').value;
-      if (!(p > 0)) return toast('Enter the page number.'); if (!d) return toast('Choose the day for that page.');
+      if (!window.WDBooks.okPage(p)) return toast('Enter the page number (00 or more).'); if (!d) return toast('Choose the day for that page.');
       var same = (st.books || []).filter(function (x) { return x.d === d && x.reason; })[0]; // a book that starts that day keeps its details
-      st.books = same ? (st.books || []).map(function (x) { return x === same ? Object.assign({}, x, { p: p, no: no || x.no }) : x; }) : (st.books || []).filter(function (x) { return x.d !== d; }).concat([{ d: d, no: no, p: p }]); touchSettings(); save(); render(); toast('Saved. Page ' + p + ' is ' + fmtDay(dayNum(d)) + '.');
+      st.books = same ? (st.books || []).map(function (x) { return x === same ? Object.assign({}, x, { p: p, no: no || x.no }) : x; }) : (st.books || []).filter(function (x) { return x.d !== d; }).concat([{ d: d, no: no, p: p }]); touchSettings(); save(); render(); toast('Saved. Page ' + window.WDBooks.fmtPage(p) + ' is ' + fmtDay(dayNum(d)) + '.');
     });
     main.querySelectorAll('[data-bkx]').forEach(function (b) { b.addEventListener('click', function () {
       var x = window.WDBooks.list(st.books).filter(function (y) { return y.d === b.dataset.bkx; })[0]; if (!x) return;
