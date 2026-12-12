@@ -49,6 +49,29 @@ On the **Diary** tab, **Send pages** makes a PDF of your diary in the work diary
 
 These pages are a copy for your employer. They do not replace the written work diary.
 
+## Work diary books
+
+Under **More → My work diary books**, tap **Edit**, then **New work diary book**. The questions follow the NHVR work diary application form:
+
+- **Is this your first work diary?** Yes or No.
+- **Why do you need a new diary?** Completed, Lost, Stolen, Destroyed or Damaged, with what happened.
+- The work diary number, place of issue, state, the day of the first page and the first page number.
+
+Page numbers follow each book, and the book number shows on the Diary page, in Book view and on the PDF pages.
+
+When a book is **completed**, your hours carry straight on into the new book.
+
+When a book is **lost, stolen, destroyed or damaged**, the app asks: keep your older records, or start from scratch?
+
+- **Keep (recommended):** everything carries on as before.
+- **Start from scratch:** the app saves a backup file first. Your hours and checks then count only from the first day of the new book. Older records are **not deleted**. They are marked "Archived · not counted" and you can count them again at any time with **Count my older records again**. Until the app has enough new records (14 days for Standard and BFM), the Today screen says the results are provisional, and a missed rest check that reaches back before the fresh start is shown as **Needs review**, not as a breach.
+
+After a replacement the app reminds you what the NHVR asks: notify them within two business days, and use supplementary records (up to seven business days) until the new diary is issued.
+
+## Tests
+
+`node --test tests/books.test.js`
+
 ## Smart tips
 
 When you add work for today or a later day (on the sheet, with Add shift, or with Start work), the app checks the rest just before it.

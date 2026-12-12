@@ -4,7 +4,7 @@
   var ZONES = { ACT: 'Australia/Sydney', NSW: 'Australia/Sydney', VIC: 'Australia/Melbourne', QLD: 'Australia/Brisbane', SA: 'Australia/Adelaide', TAS: 'Australia/Hobart', NT: 'Australia/Darwin', WA: 'Australia/Perth' };
   var DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
   var BLANK = new Array(D + 1).join('r');
-  var KEY = 'workdiary.v1', VERSION = '2.21.0';
+  var KEY = 'workdiary.v1', VERSION = '2.22.0';
   var HOSTED = !!(window.claude && window.claude.use); // true inside Claude, false on your own site
 
   /* ---------- state ---------- */
@@ -96,7 +96,7 @@
 
   /* ---------- analysis ---------- */
   var AN = null;
-  function timeline(d0, d1) { var W = new Uint8Array((d1 - d0 + 1) * D); for (var n = d0; n <= d1; n++) { var s = getS(n), o = (n - d0) * D; if (s !== BLANK) for (var i = 0; i < D; i++) if (s.charCodeAt(i) === 119) W[o + i] = 1; } return W; }
+  function timeline(d0, d1) { var W = new Uint8Array((d1 - d0 + 1) * D), cut = freshCutN(); for (var n = cut != null ? Math.max(d0, cut) : d0; n <= d1; n++) { var s = getS(n), o = (n - d0) * D; if (s !== BLANK) for (var i = 0; i < D; i++) if (s.charCodeAt(i) === 119) W[o + i] = 1; } return W; }
   function cfgOf(opt) { return opt === 'custom' ? S.settings.custom : null; }
   // A day boundary can fall in the middle of a shift. The shift in progress stays with the old option:
   // the switch moves to the first major rest (7 hours or more) after midnight.
@@ -132,7 +132,13 @@
       if (s > 0 && opts[s - 1] === 'custom' && !seg.reset) findings.push({ rule: 'reset', label: 'Changing hours option', kind: 'rest', warn: true, at: seg.a, from: seg.a, to: seg.a, slots: [], msg: 'To change from AFM, ACH or exemption hours you must first take a reset rest break of 48 continuous hours.' });
       s = e + 1;
     }
-    AN = { d0: d0, d1: d1, W: W, flags: flags, ln: ln, findings: findings, opts: opts };
+    var cut = freshCutN(), cutSlot = cut != null && cut > d0 ? (cut - d0) * D : null;
+    findings.forEach(function (fd) { if (window.WDBooks.review(fd, cutSlot)) { fd.review = true; fd.warn = true; fd.msg = 'Needs review: this period starts before your fresh start on ' + fmtDay(cut, true) + ', and the records before it are not counted. ' + fd.msg; } });
+    if (cutSlot != null) { // a check that needs review is shown amber, not red
+      findings.forEach(function (fd) { if (fd.review) (fd.slots || []).forEach(function (x) { if (x < N && flags[x] === 2) flags[x] = 1; }); });
+      findings.forEach(function (fd) { if (!fd.warn) (fd.slots || []).forEach(function (x) { if (x < N) flags[x] = 2; }); });
+    }
+    AN = { d0: d0, d1: d1, W: W, flags: flags, ln: ln, findings: findings, opts: opts, cut: cut, cutSlot: cutSlot };
     return AN;
   }
   function standing(n, T) { // meters for the option in force on day n, at absolute slot T (relative to AN.d0)
@@ -279,7 +285,7 @@
     return '<div class="bstrip" id="bstrip" role="alert">' + list.map(function (f) { var w = whereHTML(f, true); return '<details class="bsi"><summary><b>' + esc(f.label) + '</b><span>' + esc(f.msg.split('. ')[0].replace(/\.$/, '') + '.') + (w.clue.length ? ' ' + esc(w.clue[w.clue.length - 1]) : '') + '</span><i aria-hidden="true">›</i></summary><div class="where">' + (w.clue.length > 1 ? w.clue.slice(0, -1).map(function (t) { return '<p class="clue">' + esc(t) + '</p>'; }).join('') : '') + (w.body || '<p>' + esc(f.msg) + '</p>') + '</div></details>'; }).join('') + '</div>';
   }
   function issueHTML(f) {
-    return '<div class="issue' + (f.warn ? ' warn' : '') + '"><b>' + esc(f.label) + '</b>' + esc(f.msg) + '<small>' + (f.to > f.from ? 'Period ' + absD(f.from) + ' to ' + absD(f.to) + ' · ' : '') + (f.kind === 'work' ? 'over from ' : 'by ') + absD(f.at) + '</small>' + whereHTML(f) + '</div>';
+    return '<div class="issue' + (f.warn ? ' warn' : '') + '"><b>' + (f.review ? 'Needs review · ' : '') + esc(f.label) + '</b>' + esc(f.msg) + '<small>' + (f.to > f.from ? 'Period ' + absD(f.from) + ' to ' + absD(f.to) + ' · ' : '') + (f.kind === 'work' ? 'over from ' : 'by ') + absD(f.at) + '</small>' + whereHTML(f) + '</div>';
   }
 
   // Smart tips before work is recorded on today or a future day. go(start) records work from that slot.
@@ -306,7 +312,7 @@
       for (var q = 0; q < 4; q++) { i = h * 4 + q; cells += '<button type="button" class="b" data-i="' + i + '" tabindex="' + (i === 0 ? 0 : -1) + '" aria-label="' + clock(i) + '"></button>'; }
       cells += '</div></div>';
     }
-    var html = '<div class="wrap"><div class="daybar" id="daybar"><div class="day"><span class="dname">' + fmtDay(n) + '<span class="yr"> ' + new Date(n * 864e5).getUTCFullYear() + '</span></span>' + (n > nw.n ? ' <span class="chip">Plan</span>' : isToday ? ' <span class="chip ok">Today</span>' : '') + (bad ? ' <button type="button" class="chip bad" id="isschip" aria-label="Show ' + bad + ' issue' + (bad > 1 ? 's' : '') + '">' + bad + ' issue' + (bad > 1 ? 's' : '') + '</button>' : w ? ' <span class="chip ok">Within limits</span>' : ' <span class="chip">No work</span>') + (function () { var pg = pageOf(n); return pg ? ' <span class="chip" id="pgchip" title="' + (pg.no ? 'Book ' + esc(pg.no) + ', ' : '') + 'page ' + pg.page + '"><span class="pgl">' + (pg.no ? 'Book ' + esc(pg.no) + ' · ' : '') + 'Page </span><span class="pgs">Pg </span>' + pg.page + '</span>' : ''; })() + '</div>'
+    var html = '<div class="wrap"><div class="daybar" id="daybar"><div class="day"><span class="dname">' + fmtDay(n) + '<span class="yr"> ' + new Date(n * 864e5).getUTCFullYear() + '</span></span>' + (n > nw.n ? ' <span class="chip">Plan</span>' : isToday ? ' <span class="chip ok">Today</span>' : '') + (archived(n) ? ' <span class="chip">Archived · not counted</span>' : bad ? ' <button type="button" class="chip bad" id="isschip" aria-label="Show ' + bad + ' issue' + (bad > 1 ? 's' : '') + '">' + bad + ' issue' + (bad > 1 ? 's' : '') + '</button>' : w ? ' <span class="chip ok">Within limits</span>' : ' <span class="chip">No work</span>') + (function () { var pg = pageOf(n); return pg ? ' <span class="chip" id="pgchip" title="' + (pg.no ? 'Book ' + esc(pg.no) + ', ' : '') + 'page ' + pg.page + '"><span class="pgl">' + (pg.no ? 'Book ' + esc(pg.no) + ' · ' : '') + 'Page </span><span class="pgs">Pg </span>' + pg.page + '</span>' : ''; })() + '</div>'
       + '<div class="daynav"><button class="btn" id="prev" aria-label="Previous day">‹</button><button class="btn" id="today">Today</button><input type="date" id="pick" aria-label="Go to date" value="' + keyOf(n) + '"><button class="btn" id="next" aria-label="Next day">›</button></div>' + (n < nw.n ? lockBar(n) : '') + (n >= nw.n && window.WDPlan && window.WDPlan.quick ? '<div class="canwork" id="canwork" role="status"><b>Checking…</b></div>' : '') + '</div>'
       + '<div class="cols"><div class="stack">'
       + '<div class="card stack sheetcard" style="gap:12px">'
@@ -318,7 +324,8 @@
       + '<div class="card line"><h3>Daily sheet line</h3>' + sheetLine(s) + '</div>'
       + changesHTML(n, s, d)
       + '</div><div class="stack">'
-      + '<div class="card"><h3>Checks for this day</h3><div class="issues">' + (function () { var dc = dstChange(n); return dc ? '<div class="issue warn"><b>Daylight saving</b>Clocks go ' + (dc > 0 ? 'forward' : 'back') + ' ' + hm(Math.abs(dc) / 15) + ' on this day in ' + esc(S.settings.base) + '. Keep recording in your base time and write the change in Comments. The app counts this day as 24 hours, so check your totals by hand.</div>' : ''; })() + dayNotes(n).map(function (x) { return '<div class="issue warn"><b>Finish your record</b>' + esc(x) + '</div>'; }).join('') + loneBlocks(n).map(function (i) { return '<div class="issue warn" data-lone><b>Check this entry</b>Only 15 minutes of work at ' + clock(i) + ', with rest before and after. If it was a slip of the finger, remove it. One block can change where your 7-day and 14-day periods start.</div>'; }).join('') + (dayF.length ? dayF.map(issueHTML).join('') : '<div class="clean">✓ ' + (w ? 'No limit is broken by this day\'s entries.' : 'No work recorded. Counted as rest.') + '</div>') + '</div></div>'
+      + (archived(n) ? '<div class="card"><p class="note warn" style="margin:0"><b>Archived day.</b> You made a fresh start with a new work diary on ' + esc(fmtDay(freshCutN(), true)) + '. This day is kept, but it is not counted in your hours or checks. To count it again, go to More, My work diary books.</p></div>' : '')
+      + '<div class="card"><h3>Checks for this day</h3><div class="issues">' + (function () { var dc = dstChange(n); return dc ? '<div class="issue warn"><b>Daylight saving</b>Clocks go ' + (dc > 0 ? 'forward' : 'back') + ' ' + hm(Math.abs(dc) / 15) + ' on this day in ' + esc(S.settings.base) + '. Keep recording in your base time and write the change in Comments. The app counts this day as 24 hours, so check your totals by hand.</div>' : ''; })() + dayNotes(n).map(function (x) { return '<div class="issue warn"><b>Finish your record</b>' + esc(x) + '</div>'; }).join('') + loneBlocks(n).map(function (i) { return '<div class="issue warn" data-lone><b>Check this entry</b>Only 15 minutes of work at ' + clock(i) + ', with rest before and after. If it was a slip of the finger, remove it. One block can change where your 7-day and 14-day periods start.</div>'; }).join('') + (archived(n) ? '<div class="clean">Not checked: archived day.</div>' : dayF.length ? dayF.map(issueHTML).join('') : '<div class="clean">✓ ' + (w ? 'No limit is broken by this day\'s entries.' : 'No work recorded. Counted as rest.') + '</div>') + '</div></div>'
       + '<div class="card"><h3>' + (isToday ? 'Where you stand now' : 'Standing at the end of this day') + '</h3><div class="meters">' + metersHTML(st, n) + '</div></div>'
       + '<div class="card form" style="grid-template-columns:1fr"><h3>Day details</h3><label>Number plate<input id="plate" value="' + esc(d.plate != null ? d.plate : startPlate(n)) + '" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false"></label><label>Time of daily check (if your employer needs it)<input type="time" id="d-chk" value="' + esc(d.chk || '') + '"></label>' + (opt === 'std2' || opt === 'bfm2' ? '<label>Two-up driver name<input id="d-co" value="' + esc(d.co || '') + '" autocomplete="off"></label><label>Two-up driver licence number<input id="d-colic" inputmode="numeric" value="' + esc(d.colic || '') + '" autocomplete="off"></label>' : '') + '<label class="chk" style="flex-direction:row"><input type="checkbox" id="d-fit"' + (d.fit ? ' checked' : '') + '> Fit for duty</label><label>Comments (delays, officer notes)<textarea id="note">' + esc(d.note || '') + '</textarea></label></div>'
       + '</div></div></div>';
@@ -746,12 +753,51 @@
 
   // Diary pages as a PDF in the work diary sheet layout, one day per page (the original APS Logbook page)
   /* ---------- real work diary book and page numbers ---------- */
-  function pageOf(n) {
-    var books = S.settings.books || [], k = keyOf(n), b = null; books.forEach(function (x) { if (x.d <= k && (!b || x.d > b.d)) b = x; });
-    if (!b) return null;
-    var n0 = dayNum(b.d), page = b.p;
-    if (S.settings.pageSkip) { if (getS(n).indexOf('w') < 0) return null; for (var i = n0; i < n; i++) if (getS(i).indexOf('w') >= 0) page++; } else page += n - n0;
-    return { no: b.no || '', page: page };
+  function pageOf(n) { return window.WDBooks.pageOf(S.settings.books, n, S.settings.pageSkip, function (i) { return getS(i).indexOf('w') >= 0; }); }
+  // Fresh start after a lost, stolen, destroyed or damaged book: days before it are kept but not counted
+  function freshCutN() { var c = window.WDBooks.freshCut(S.settings.books); return c ? dayNum(c) : null; }
+  function archived(n) { var c = freshCutN(); return c != null && n < c; }
+  function histInfo(n) { var opt = optOf(n); return window.WDBooks.history(S.settings.books, n, window.WDBooks.needDays(FM.analyse(new Uint8Array(D), opt, cfgOf(opt)).rules)); }
+  // New work diary book: the questions from the NHVR work diary application form, then keep or archive older records
+  function bookDialog() {
+    var B = window.WDBooks, bl = B.list(S.settings.books), hasBook = bl.some(function (x) { return x.reason || x.no; }), today = keyOf(nowBase().n), curB = B.bookAt(S.settings.books, today);
+    var hasOld = function (d) { return Object.keys(S.days).some(function (k) { return k < d && S.days[k].s && S.days[k].s.indexOf('w') >= 0; }); };
+    var R = B.REASONS, states = ['NSW', 'VIC', 'QLD', 'SA', 'TAS', 'ACT', 'NT', 'WA'];
+    modal('<h2>New work diary book</h2><p class="hint">Fill this in the same way as the NHVR work diary application form.</p>'
+      + '<div class="stack" style="gap:8px"><b>Is this your first work diary?</b><div class="pick"><label><input type="radio" name="bk-first" value="1"' + (hasBook ? '' : ' checked') + '> Yes</label><label><input type="radio" name="bk-first" value="0"' + (hasBook ? ' checked' : '') + '> No</label></div></div>'
+      + '<div class="stack" id="bk-why" style="gap:8px"><b>Why do you need a new diary?' + (curB && curB.no ? ' (book ' + esc(curB.no) + ')' : '') + '</b><div class="pick">' + ['completed', 'lost', 'stolen', 'destroyed', 'damaged'].map(function (k) { return '<label><input type="radio" name="bk-r" value="' + k + '"' + (k === 'completed' ? ' checked' : '') + '> ' + esc(R[k].label) + '</label>'; }).join('') + '</div>'
+      + '<label class="form" id="bk-circ" hidden style="gap:4px"><span class="hint">What happened? (circumstances, as on the form)</span><textarea id="bk-text" maxlength="300" placeholder="Left behind at a truck stop"></textarea></label></div>'
+      + '<div class="form"><label>Work diary number (on the new book)<input id="bk-no" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false"></label>'
+      + '<label>Place of issue<input id="bk-place" autocomplete="off" placeholder="Bundamba"></label>'
+      + '<label>State or territory<select id="bk-state"><option value=""></option>' + states.map(function (x) { return '<option' + (x === S.settings.base ? ' selected' : '') + '>' + x + '</option>'; }).join('') + '</select></label>'
+      + '<label>Day of the first page you use<input type="date" id="bk-d" value="' + today + '"></label>'
+      + '<label>First page number<input id="bk-p" type="text" inputmode="numeric" pattern="[0-9]*" value="1" autocomplete="off"></label></div>'
+      + '<div class="stack" id="bk-keep" hidden style="gap:8px"><b>Do you want to keep your older records?</b><div class="pick col"><label><input type="radio" name="bk-k" value="keep" checked> Keep my older records and carry on (recommended)</label><label><input type="radio" name="bk-k" value="fresh"> Start from scratch</label></div>'
+      + '<div id="bk-fresh" hidden class="stack" style="gap:8px"><p class="note warn"><b>Start from scratch.</b> Your hours and checks will start again from the first day of the new book. Your older records are <b>not deleted</b>: they are archived, shown as "not counted", and you can count them again at any time under More. A backup file is saved first.</p><p class="note warn">The app cannot see work before the fresh start, so 7-day and longer limits stay provisional until it has enough new records. Your old work still counts in law: check it from your supplementary records.</p><label class="pick"><input type="checkbox" id="bk-ok"> I understand</label></div></div>'
+      + '<p class="note" id="bk-err" role="alert" hidden></p>'
+      + '<div class="acts"><button class="btn" data-x>Cancel</button><button class="btn pri" id="bk-save">Save new book</button></div>', function (box, close) {
+      var q = function (sel) { return box.querySelector(sel); }, val = function (name) { var x = box.querySelector('input[name="' + name + '"]:checked'); return x ? x.value : ''; };
+      function sync() {
+        var first = val('bk-first') === '1', r = first ? 'first' : val('bk-r'), lost = R[r] && R[r].lostLike, d = q('#bk-d').value;
+        q('#bk-why').hidden = first; q('#bk-circ').hidden = !lost; q('#bk-keep').hidden = !(lost && hasOld(d)); q('#bk-fresh').hidden = q('#bk-keep').hidden || val('bk-k') !== 'fresh';
+      }
+      box.addEventListener('change', sync); sync();
+      q('#bk-no').addEventListener('input', function (e) { var el = e.target, up = el.value.toUpperCase(); if (up !== el.value) el.value = up; });
+      q('#bk-save').addEventListener('click', function () {
+        var first = val('bk-first') === '1', r = first ? 'first' : val('bk-r'), fresh = !q('#bk-keep').hidden && val('bk-k') === 'fresh', err = q('#bk-err');
+        var e = { d: q('#bk-d').value, no: q('#bk-no').value, p: parseInt(q('#bk-p').value, 10), place: q('#bk-place').value, state: q('#bk-state').value, reason: r, why: R[r].lostLike ? q('#bk-text').value : '', fresh: fresh };
+        var msg = B.check(S.settings.books, e); if (!msg && fresh && !q('#bk-ok').checked) msg = 'Tick "I understand" to start from scratch, or choose to keep your older records.';
+        if (msg) { err.textContent = msg; err.hidden = false; return; }
+        var commit = function () {
+          S.settings.books = B.add(S.settings.books, e); touchSettings(); save(); close(); render();
+          var note = B.nhvrNote(r);
+          modal('<h2>Book ' + esc(e.no.trim().toUpperCase()) + ' saved</h2><p class="hint">Page ' + e.p + ' is ' + esc(fmtDay(dayNum(e.d), true)) + '. ' + (fresh ? 'Your hours now count from that day. Older records are archived, not deleted.' : r === 'first' ? '' : 'Your hours carry on across both books.') + '</p>' + (note ? '<p class="note warn"><b>Tell the NHVR.</b> ' + esc(note) + '</p>' : '') + '<div class="acts"><button class="btn pri" data-x>OK</button></div>');
+        };
+        if (!fresh) return commit();
+        q('#bk-save').disabled = true; q('#bk-save').textContent = 'Saving a backup…';
+        backupNow('before-fresh-start').then(function (ok) { if (ok === false) { q('#bk-save').disabled = false; q('#bk-save').textContent = 'Save new book'; err.textContent = 'The backup file was not saved, so nothing was changed. Try again, or save a backup under More first.'; err.hidden = false; return; } if (driveOn()) try { window.WDDrive.syncNow().catch(function () {}); } catch (x) {} commit(); });
+      });
+    });
   }
   function pageSvg(APS, n) { var pg = pageOf(n); return APS.diaryPage(diaryDay(n), pg ? { number: String(pg.page), status: 'Active' } : null, pg && pg.no ? { number: pg.no } : null); }
   /* ---------- saved trucks and trailers, capital letters, suggestions ---------- */
@@ -855,7 +901,7 @@
   function hasWork(n) { return getS(n).indexOf('w') >= 0; }
   function firstDay() { var f = null; for (var k in S.days) if (S.days[k].s && S.days[k].s.indexOf('w') >= 0 && (f === null || k < f)) f = k; return f ? dayNum(f) : null; }
   function emptyDays(today) { // days with no entry that were never confirmed as rest
-    var f = firstDay(), out = []; if (f === null) return out;
+    var f = firstDay(), out = [], cut = freshCutN(); if (f === null) return out; if (cut != null) f = Math.max(f, cut);
     for (var n = Math.max(f, today - 28); n < today; n++) { var d = S.days[keyOf(n)]; if (!hasWork(n) && !(d && d.c)) out.push(n); }
     return out;
   }
@@ -935,9 +981,13 @@
     if (by.r84) due.push(['Before a 24-hour rest', hm(Math.max(0, by.r84.max - by.r84.used)), 'of work left (84h rule)']);
     if (by.w7 && by.w7.max) due.push(['Work left in 7 days', hm(Math.max(0, by.w7.max - by.w7.used)), 'of ' + hm(by.w7.max)]);
     if (by.ln7) due.push(['Long/night hours left', hm(Math.max(0, by.ln7.max - by.ln7.used)), 'of 36h']);
-    var openF = A.findings.filter(function (f) { return !f.warn && f.at >= off - 14 * D && f.at < T; });
+    var openF = A.findings.filter(function (f) { return (!f.warn || f.review) && f.at >= off - 14 * D && f.at < T; });
     // things that need your attention
-    var att = '', empties = emptyDays(nw.n), notes = [], noteDays = [];
+    var att = '', empties = emptyDays(nw.n), notes = [], noteDays = [], hist = histInfo(nw.n);
+    if (hist.status === 'insufficient') { // INSUFFICIENT_HISTORY: fewer days since the fresh start than the longest counting period
+      sub += ' Provisional: your records start on ' + fmtDay(hist.cutN) + '.';
+      att += '<div class="attn"><b>Not enough history yet</b><span>You made a fresh start with a new work diary on ' + esc(fmtDay(hist.cutN, true)) + '. The app counts only your records from that day (' + hist.have + ' of ' + hist.need + ' days), so 7-day and longer limits cannot be confirmed until ' + esc(fmtDay(hist.untilN, true)) + '. Check your old diary or supplementary records for work before ' + esc(fmtDay(hist.cutN)) + '.</span></div>';
+    }
     var tfix = null; [0, 1, 2].forEach(function (b) { var dn = nw.n - b, mt = {}, L = (S.days[keyOf(dn)] || {}).skip ? [] : dayNotes(dn, mt); if (mt.truckAt != null && !tfix) tfix = dn + ':' + mt.truckAt + ':' + mt.truckOdo; if (L.length) { noteDays.push(dn); L.forEach(function (x) { notes.push((b === 0 ? 'Today' : b === 1 ? 'Yesterday' : fmtDay(dn)) + ': ' + x); }); } });
     if (empties.length) att += '<div class="attn"><b>' + empties.length + (empties.length === 1 ? ' day has' : ' days have') + ' no entry</b><span>' + empties.slice(-6).map(function (n) { return fmtDay(n); }).join(', ') + (empties.length > 6 ? ' and more' : '') + '. They are counted as rest. Were you resting?</span><div class="tools"><button class="btn sm pri" id="at-rest">Yes, all rest days</button><button class="btn sm" id="at-open">Open ' + fmtDay(empties[empties.length - 1]) + '</button></div></div>';
     if (notes.length) att += '<div class="attn"><b>Finish your record</b><ul class="todo">' + notes.slice(0, 6).map(function (x) { return '<li>' + esc(x) + '</li>'; }).join('') + (notes.length > 6 ? '<li>and ' + (notes.length - 6) + ' more</li>' : '') + '</ul><div class="tools">' + noteDays.map(function (dn) { return '<button class="btn sm" data-fix="' + dn + '">Fix ' + (dn === nw.n ? 'today' : dn === nw.n - 1 ? 'yesterday' : fmtDay(dn)) + '</button>'; }).join('') + (tfix ? '<button class="btn sm" id="at-truck" data-t="' + tfix + '">Change truck</button>' : '') + '<button class="btn sm" id="at-skip">Skip</button></div></div>';
@@ -950,7 +1000,7 @@
       + tipLine + (att ? '<div class="stack" style="gap:10px">' + att + '</div>' : '')
       + '<div class="cols"><div class="stack"><div class="card"><h3>Coming up</h3><div class="due">' + due.map(function (x) { return '<div><span>' + esc(x[0]) + '</span><b>' + esc(x[1]) + '</b><small>' + esc(x[2] || '') + '</small></div>'; }).join('') + '</div><div class="tools" style="margin-top:12px"><button class="btn" id="godiary">Open today\'s sheet</button><button class="btn" id="goplan">Plan ahead</button></div></div>'
       + '<details class="card fold" id="now-all"><summary>All limits · ' + esc(FM.OPTIONS[st.opt].name) + '</summary><div class="meters">' + metersHTML(st, nw.n) + '</div></details></div>'
-      + '<div class="stack"><div class="card"><h3>Issues in the last 14 days</h3><div class="issues">' + (openF.length ? openF.slice(-8).reverse().map(issueHTML).join('') : '<div class="clean">✓ No limit broken in your records.</div>') + '</div></div>'
+      + '<div class="stack"><div class="card"><h3>Issues in the last 14 days</h3><div class="issues">' + (openF.length ? openF.slice(-8).reverse().map(issueHTML).join('') : (hist.status === 'insufficient' ? '<div class="clean">✓ No limit broken in your records since ' + esc(fmtDay(hist.cutN)) + '. Provisional until ' + esc(fmtDay(hist.untilN)) + '.</div>' : '<div class="clean">✓ No limit broken in your records.</div>')) + '</div></div>'
       + '<p class="note warn">These are outer limits only. Never drive if you feel tired, whatever the numbers say. This app helps you count. It is not an approved Electronic Work Diary, so keep your written work diary up to date.</p></div></div></div>';
     on('live', function () {
       var x = nowBase();
@@ -995,7 +1045,7 @@
       var bal = function (q, name, shortName, warnAt) { if (!q || !q.max) return ''; var left = Math.max(0, q.max - q.used), c = left <= 0 ? ' rd' : left < warnAt ? ' am' : ''; return '<span><i class="lw">' + name + '</i><i class="ls">' + shortName + '</i> <b>' + hm(q.used) + '</b> · <b class="lf' + c + '">' + (left < 4 ? left * 15 + 'm' : hm(left)) + ' left</b></span>'; };
       var big = by.w14 ? bal(by.w14, '14 days', '14 days', 48) : by.w28 ? bal(by.w28, '28 days', '28 days', 48) : '', sec = by.ln7 ? bal(by.ln7, 'Long/night', 'L/night', 28) : by.w7 ? bal(by.w7, '7 days', '7 days', 48) : '';
       if (big || sec) sub = '<tr class="fsub' + (isT ? ' today' : '') + '" data-n="' + n + '"><td colspan="5"><div>' + big + sec + (isT ? '<em>now</em>' : '') + '</div></td></tr>';
-      rows += '<tr class="frow' + (isT ? ' today' : '') + (sub ? ' hasub' : '') + '" data-n="' + n + '" tabindex="0"><td>' + fmtDay(n) + '</td><td>' + strip(n, A) + '</td><td class="num">' + (w ? hm(w) : '–') + '</td><td class="num">' + (l ? hm(l) : '–') + '</td><td>' + (fs ? '<span class="chip bad">' + fs + '</span>' : w ? '<span class="chip ok">OK</span>' : '') + '</td></tr>' + sub;
+      rows += '<tr class="frow' + (isT ? ' today' : '') + (sub ? ' hasub' : '') + '" data-n="' + n + '" tabindex="0"><td>' + fmtDay(n) + '</td><td>' + strip(n, A) + '</td><td class="num">' + (w ? hm(w) : '–') + '</td><td class="num">' + (l ? hm(l) : '–') + '</td><td>' + (archived(n) ? (w ? '<span class="chip">Archived</span>' : '') : fs ? '<span class="chip bad">' + fs + '</span>' : w ? '<span class="chip ok">OK</span>' : '') + '</td></tr>' + sub;
     }
     var st = standing(fortStart + 13, (fortStart + 14 - A.d0) * D);
     main.innerHTML = '<div class="wrap">' + (window.WDPlan ? window.WDPlan.tabs('fortnight') : '') + '<div class="datebar"><div class="day">' + fmtDay(fortStart) + ' to ' + fmtDay(fortStart + 13) + '</div><button class="btn" id="fp" aria-label="Back one week">‹ Week</button><button class="btn" id="fn" aria-label="Forward one week">Week ›</button></div>'
@@ -1036,13 +1086,19 @@
       + (HOSTED ? '' : '<label>Screen<select id="s-theme"><option value="auto"' + (st.theme === 'auto' ? ' selected' : '') + '>Follow the phone</option><option value="night"' + (st.theme === 'night' ? ' selected' : '') + '>Dark from 7pm to 6am</option><option value="dark"' + (st.theme === 'dark' ? ' selected' : '') + '>Always dark</option><option value="light"' + (st.theme === 'light' ? ' selected' : '') + '>Light</option></select></label>') + '</div>'
       + (S.settings.base === 'WA' || S.settings.base === 'NT' ? '<p class="note warn" style="margin-top:12px">WA and the NT have their own fatigue rules. The limits in this app are the national (HVNL) rules, which apply in the other states and the ACT.</p>' : '') + '</div>'
       + (function () {
-        var bk = (st.books || []).slice().sort(function (x, y) { return x.d < y.d ? 1 : -1; }), cur = pageOf(nowBase().n), rg = st.regos || {};
+        var B = window.WDBooks, bk = B.list(st.books).reverse(), cur = pageOf(nowBase().n), rg = st.regos || {}, cutK = B.freshCut(st.books);
         var chips = function (kind, label) { var L = rg[kind] || []; return '<div><small class="hint">' + label + '</small><div class="regolist">' + (L.length ? L.map(function (x, i) { return '<span class="chip">' + esc(x) + '<button type="button" class="chipx" data-rgx="' + kind + ':' + i + '" aria-label="Remove ' + esc(x) + '">×</button></span>'; }).join('') : '<span class="hint">None saved yet. They are saved when you type them.</span>') + '</div></div>'; };
-        return '<h2 class="sect">Paper diary and vehicles</h2><details class="card fold" id="mo-book"' + op('mo-book') + '><summary>My work diary book' + (cur ? ' · page ' + cur.page : '') + '</summary><p class="hint">Enter the number of your paper work diary and the page you are on. The app then counts the page for every day after that, and prints both on the diary pages.</p>'
+        var line = function (x) {
+          var r = x.reason && B.REASONS[x.reason];
+          return '<div class="bookrow"><span>' + (r ? '<b>Book ' + esc(x.no || '?') + '</b> from ' + fmtDay(dayNum(x.d), true) + ', page ' + x.p + '<br><small class="hint">' + esc(r.label) + (x.why ? ': ' + esc(x.why) : '') + (x.place ? ' · issued at ' + esc(x.place) + (x.state ? ' ' + esc(x.state) : '') : '') + (x.fresh ? ' · <b>fresh start</b>' : '') + '</small>' : 'Page count from ' + fmtDay(dayNum(x.d), true) + ': ' + (x.no ? 'book ' + esc(x.no) + ', ' : '') + 'page ' + x.p) + '</span><button class="btn sm danger" data-bkx="' + x.d + '">Remove</button></div>';
+        };
+        return '<h2 class="sect">Paper diary and vehicles</h2><details class="card fold" id="mo-book"' + op('mo-book') + '><summary>My work diary books' + (cur ? ' · ' + (cur.no ? 'book ' + esc(cur.no) + ', ' : '') + 'page ' + cur.page : '') + '</summary><p class="hint">Add each paper work diary book you are issued. Page numbers follow each book, and the book number prints on your diary pages and PDFs.</p>'
           + (cur ? '<p class="note" style="border-color:var(--work);color:var(--ink);margin:10px 0">Today: ' + (cur.no ? 'book ' + esc(cur.no) + ', ' : '') + 'page ' + cur.page + '</p>' : '')
-          + '<div class="tools" style="justify-content:flex-end">' + edBtn('book') + '</div><fieldset class="prot"' + (moreEdit.book ? '' : ' disabled') + '><div class="form" style="margin-top:10px"><label>Work diary number<input id="s-book" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" value="' + esc(bk.length ? bk[0].no || '' : '') + '"></label><label>Page number<input id="s-page" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" placeholder="54"></label><label>That page is for this day<input id="s-pdate" type="date" value="' + keyOf(nowBase().n) + '"></label>'
-          + '<label>Days with no work<select id="s-pskip"><option value="0"' + (st.pageSkip ? '' : ' selected') + '>Use a page every day</option><option value="1"' + (st.pageSkip ? ' selected' : '') + '>Do not use a page</option></select></label></div><div class="tools" style="margin-top:12px"><button class="btn pri" id="s-booksave">Save page number</button></div>'
-          + (bk.length ? '<div class="stack" style="gap:6px;margin-top:12px">' + bk.map(function (x) { return '<div class="bookrow"><span>From ' + fmtDay(dayNum(x.d), true) + ': ' + (x.no ? 'book ' + esc(x.no) + ', ' : '') + 'page ' + x.p + '</span><button class="btn sm danger" data-bkx="' + x.d + '">Remove</button></div>'; }).join('') + '</div><p class="hint" style="margin-top:8px">New book, or the count is wrong? Save a new line with the right day and page. Days before it keep their old numbers.</p>' : '') + '</fieldset></details>'
+          + (cutK ? '<div class="note warn" style="margin:10px 0"><b>Fresh start from ' + esc(fmtDay(dayNum(cutK), true)) + '.</b> Records before that day are archived and not counted. They have not been deleted.<div class="tools" style="margin-top:8px"><button class="btn sm" id="bk-unfresh" data-d="' + cutK + '">Count my older records again</button></div></div>' : '')
+          + '<div class="tools" style="justify-content:flex-end">' + edBtn('book') + '</div><fieldset class="prot"' + (moreEdit.book ? '' : ' disabled') + '><div class="tools" style="margin-top:6px"><button class="btn pri" id="bk-new" style="flex:1 1 100%">New work diary book</button></div>'
+          + (bk.length ? '<div class="stack" style="gap:6px;margin-top:12px">' + bk.map(line).join('') + '</div>' : '')
+          + '<details class="fold" style="margin-top:12px"><summary>Correct the page count</summary><p class="hint">If the page count is wrong, enter the page you are on and its day. Days before it keep their old numbers.</p><div class="form" style="margin-top:10px"><label>Work diary number<input id="s-book" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" value="' + esc(cur && cur.no ? cur.no : '') + '"></label><label>Page number<input id="s-page" type="text" inputmode="numeric" pattern="[0-9]*" autocomplete="off" placeholder="54"></label><label>That page is for this day<input id="s-pdate" type="date" value="' + keyOf(nowBase().n) + '"></label>'
+          + '<label>Days with no work<select id="s-pskip"><option value="0"' + (st.pageSkip ? '' : ' selected') + '>Use a page every day</option><option value="1"' + (st.pageSkip ? ' selected' : '') + '>Do not use a page</option></select></label></div><div class="tools" style="margin-top:12px"><button class="btn" id="s-booksave">Save page number</button></div></details></fieldset></details>'
           + '<details class="card fold" id="mo-rego"' + op('mo-rego') + '><summary>Saved trucks and trailers</summary><div class="stack" style="gap:10px">' + chips('truck', 'Trucks') + chips('trailer', 'Trailers') + '</div></details>';
       })()
       + '<div class="card"' + (usesCustom ? '' : ' hidden') + '><div class="cardhead"><h3>AFM / ACH limits from your certificate</h3>' + edBtn('afm') + '</div><fieldset class="prot"' + (moreEdit.afm ? '' : ' disabled') + '><div class="form">'
@@ -1086,22 +1142,25 @@
     on('s-booksave', function () {
       var no = document.getElementById('s-book').value.trim().toUpperCase(), p = parseInt(document.getElementById('s-page').value, 10), d = document.getElementById('s-pdate').value;
       if (!(p > 0)) return toast('Enter the page number.'); if (!d) return toast('Choose the day for that page.');
-      st.books = (st.books || []).filter(function (x) { return x.d !== d; }).concat([{ d: d, no: no, p: p }]); touchSettings(); save(); render(); toast('Saved. Page ' + p + ' is ' + fmtDay(dayNum(d)) + '.');
+      var same = (st.books || []).filter(function (x) { return x.d === d && x.reason; })[0]; // a book that starts that day keeps its details
+      st.books = same ? (st.books || []).map(function (x) { return x === same ? Object.assign({}, x, { p: p, no: no || x.no }) : x; }) : (st.books || []).filter(function (x) { return x.d !== d; }).concat([{ d: d, no: no, p: p }]); touchSettings(); save(); render(); toast('Saved. Page ' + p + ' is ' + fmtDay(dayNum(d)) + '.');
     });
-    main.querySelectorAll('[data-bkx]').forEach(function (b) { b.addEventListener('click', function () { st.books = (st.books || []).filter(function (x) { return x.d !== b.dataset.bkx; }); touchSettings(); save(); render(); }); });
+    main.querySelectorAll('[data-bkx]').forEach(function (b) { b.addEventListener('click', function () {
+      var x = window.WDBooks.list(st.books).filter(function (y) { return y.d === b.dataset.bkx; })[0]; if (!x) return;
+      var go = function () { st.books = (st.books || []).filter(function (y) { return y.d !== x.d; }); touchSettings(); save(); render(); toast(x.fresh ? 'Removed. Your older records are counted again.' : 'Removed.'); };
+      if (!x.reason) return go();
+      modal('<h2>Remove book ' + esc(x.no || '') + '?</h2><p class="hint">Only the book line is removed. Your diary days are not touched. Page numbers from ' + esc(fmtDay(dayNum(x.d), true)) + ' then follow the book before it.' + (x.fresh ? ' This book was a fresh start, so your older records will be counted again.' : '') + '</p><div class="acts"><button class="btn" data-x>Cancel</button><button class="btn danger" id="bkx-ok">Remove</button></div>', function (box, close) { box.querySelector('#bkx-ok').addEventListener('click', function () { close(); go(); }); });
+    }); });
+    on('bk-new', bookDialog);
+    on('bk-unfresh', function () {
+      var d = document.getElementById('bk-unfresh').dataset.d;
+      modal('<h2>Count older records again?</h2><p class="hint">Your records before ' + esc(fmtDay(dayNum(d), true)) + ' will be counted in your hours and checks again, as if you had chosen to keep them. The book stays in your list.</p><div class="acts"><button class="btn" data-x>Cancel</button><button class="btn pri" id="uf-ok">Count them again</button></div>', function (box, close) { box.querySelector('#uf-ok').addEventListener('click', function () { st.books = window.WDBooks.list(st.books).map(function (y) { return y.d === d ? Object.assign({}, y, { fresh: false }) : y; }); touchSettings(); save(); close(); render(); toast('Your older records are counted again.'); }); });
+    });
     main.querySelectorAll('[data-rgx]').forEach(function (b) { b.addEventListener('click', function () { var q = b.dataset.rgx.split(':'); regos(q[0]).splice(+q[1], 1); touchSettings(); save(); render(); }); });
     if (!HOSTED) bind('s-theme', function (v) { st.theme = v; applyTheme(); });
     ['dayWork', 'dayRest', 'w7', 'w14', 'w28'].forEach(function (k) { bind('c-' + k, function (v) { c[k] = Math.max(0, +v || 0); }); });
-    var json = function () { return JSON.stringify({ app: 'work-diary', v: 1, exported: new Date().toISOString(), settings: S.settings, days: S.days }); };
-    on('exp', function () {
-      var name = 'aps-logbook-backup-' + keyOf(nowBase().n) + '.json';
-      if (!HOSTED && window.WDOffice) { window.WDOffice.exportData().catch(function () { return {}; }).then(function (x) { var full = JSON.parse(json()); full.office = x.office; full.files = x.files; var u2 = URL.createObjectURL(new Blob([JSON.stringify(full)], { type: 'application/json' })), l2 = document.createElement('a'); l2.href = u2; l2.download = name; document.body.appendChild(l2); l2.click(); l2.remove(); setTimeout(function () { URL.revokeObjectURL(u2); }, 60000); toast('Backup file saved. It includes your diary, paperwork and documents.'); S.settings.lastBackup = Date.now(); touchSettings(); save(); }); return; }
-      if (!HOSTED) { try { var u = URL.createObjectURL(new Blob([json()], { type: 'application/json' })), l = document.createElement('a'); l.href = u; l.download = name; document.body.appendChild(l); l.click(); l.remove(); setTimeout(function () { URL.revokeObjectURL(u); }, 4000); toast('Backup file saved to your downloads.'); } catch (e) { backupDialog(json()); } return; }
-      (window.claude && window.claude.use ? window.claude.use('downloads') : Promise.resolve(null)).then(function (dl) {
-        if (!dl) throw { code: 'unavailable' };
-        return dl.save({ filename: name, data: json() }).then(function () { toast('Backup saved.'); });
-      }).catch(function (e) { if (e && e.code === 'declined') return; backupDialog(json()); });
-    });
+    var json = backupJSON;
+    on('exp', function () { backupNow(); });
     on('copy', function () { var j = json(); (navigator.clipboard ? navigator.clipboard.writeText(j) : Promise.reject()).then(function () { toast('Backup copied. Paste it somewhere safe.'); }, function () { backupDialog(j); }); });
     document.getElementById('imp').addEventListener('change', function (e) {
       var f = e.target.files[0]; if (!f) return; e.target.value = '';
@@ -1114,6 +1173,19 @@
     on('rmdays', removeDays);
     on('example', function () { modal('<h2>Load example fortnight?</h2><p class="hint">This fills last week and this week with a BFM night roster: Monday to Thursday 8pm to 11am with rest breaks, and a short Friday shift. It replaces any entries on those 14 days.</p><div class="acts"><button class="btn" data-x>Cancel</button><button class="btn pri" id="ex-ok">Load example</button></div>', function (box, close) { box.querySelector('#ex-ok').addEventListener('click', function () { loadExample(); close(); focus = nowBase().n; location.hash = '#fortnight'; render(); }); }); });
     on('wipe', function () { modal('<h2>Delete all records?</h2><p class="hint">Every day\'s diary entries are removed. Invoices, forms, notes and documents are not touched. Save a backup first if you may need them.</p><div class="acts"><button class="btn" data-x>Cancel</button><button class="btn danger" id="w-ok">Delete everything</button></div>', function (box, close) { box.querySelector('#w-ok').addEventListener('click', function () { for (var k in S.days) { S.days[k] = { s: BLANK, t: Date.now() }; dirty(dayNum(k)); } S.live = null; undo = []; touchSettings(); save(); close(); render(); toast('All records deleted.'); }); }); });
+  }
+  function backupJSON() { return JSON.stringify({ app: 'work-diary', v: 1, exported: new Date().toISOString(), settings: S.settings, days: S.days }); }
+  // Save a backup file (diary, paperwork and documents). Resolves true once the file has been handed to the phone.
+  function backupNow(tag) {
+    var name = 'aps-logbook-backup-' + keyOf(nowBase().n) + (tag ? '-' + tag : '') + '.json';
+    var done = function (msg) { S.settings.lastBackup = Date.now(); touchSettings(); save(); toast(msg); return true; };
+    var fileOut = function (text) { var u = URL.createObjectURL(new Blob([text], { type: 'application/json' })), l = document.createElement('a'); l.href = u; l.download = name; document.body.appendChild(l); l.click(); l.remove(); setTimeout(function () { URL.revokeObjectURL(u); }, 60000); };
+    if (!HOSTED && window.WDOffice) return window.WDOffice.exportData().catch(function () { return {}; }).then(function (x) { var full = JSON.parse(backupJSON()); full.office = x.office; full.files = x.files; fileOut(JSON.stringify(full)); return done('Backup file saved. It includes your diary, paperwork and documents.'); });
+    if (!HOSTED) { try { fileOut(backupJSON()); return Promise.resolve(done('Backup file saved to your downloads.')); } catch (e) { backupDialog(backupJSON()); return Promise.resolve(false); } }
+    return (window.claude && window.claude.use ? window.claude.use('downloads') : Promise.resolve(null)).then(function (dl) {
+      if (!dl) throw { code: 'unavailable' };
+      return dl.save({ filename: name, data: backupJSON() }).then(function () { return done('Backup saved.'); });
+    }).catch(function (e) { if (e && e.code === 'declined') return false; backupDialog(backupJSON()); return false; });
   }
   function backupDialog(j) { modal('<h2>Your backup</h2><p class="hint">Copy all of this text and keep it somewhere safe.</p><textarea readonly style="min-height:160px" id="bk">' + esc(j) + '</textarea><div class="acts"><button class="btn pri" data-x>Done</button></div>', function (box) { var t = box.querySelector('#bk'); t.focus(); t.select(); }); }
   function loadExample() {

@@ -488,3 +488,8 @@ fieldset.prot[disabled] .btn{display:none}
 fieldset.prot[disabled] .bookrow .btn{display:none}
 fieldset.prot[disabled] input,fieldset.prot[disabled] select{min-height:0;height:auto;padding-top:0;padding-bottom:0;line-height:1.3}
 fieldset.prot[disabled] .form{gap:10px 16px}
+/* work diary books: answer choices like the boxes on the NHVR form */
+.pick{display:flex;flex-wrap:wrap;gap:8px}
+.pick.col{flex-direction:column}
+.pick label,label.pick{display:flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:8px;padding:9px 12px;min-height:44px;background:var(--surface2);font-size:15px;color:var(--ink);cursor:pointer}
+.pick input{width:20px;height:20px;margin:0;accent-color:var(--work)}
